@@ -1,0 +1,317 @@
+package com.katuonta.app.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import com.katuonta.app.StudyHubApplication
+import com.katuonta.app.data.ContentReport
+import com.katuonta.app.data.ForbiddenActionException
+import com.katuonta.app.data.MenuItem
+import com.katuonta.app.data.PlaceStatus
+import com.katuonta.app.data.Promotion
+import com.katuonta.app.data.ReservationStatus
+import com.katuonta.app.data.Review
+import com.katuonta.app.data.SessionStore
+import com.katuonta.app.data.StudyArea
+import com.katuonta.app.data.StudyHubRepository
+import com.katuonta.app.data.StudyPlace
+import com.katuonta.app.data.TableType
+import com.katuonta.app.data.peso
+import com.katuonta.app.data.UserAccount
+import com.katuonta.app.data.UserRole
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+class StudyHubViewModel(application: Application) : AndroidViewModel(application) {
+    val repository: StudyHubRepository = (application as StudyHubApplication).repository
+    private val session = SessionStore(application)
+
+    val hubState = repository.state
+
+    private val _sessionUser = MutableStateFlow<UserAccount?>(null)
+    val sessionUser: StateFlow<UserAccount?> = _sessionUser.asStateFlow()
+
+    private val _screen = MutableStateFlow<Screen>(Screen.Welcome)
+    val screen: StateFlow<Screen> = _screen.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val backStack = ArrayDeque<Screen>()
+
+    init {
+        session.userId?.let { id ->
+            repository.userById(id)?.takeIf { it.enabled }?.let { user ->
+                _sessionUser.value = user
+                _screen.value = homeFor(user)
+            }
+        }
+    }
+
+    fun goTo(screen: Screen) {
+        backStack.addLast(_screen.value)
+        _screen.value = screen
+    }
+
+    fun back() {
+        val previous = backStack.removeLastOrNull()
+        _screen.value = previous ?: homeFor(_sessionUser.value) ?: Screen.Welcome
+    }
+
+    fun consumeMessage() {
+        _message.value = null
+    }
+
+    fun login(email: String, password: String) {
+        repository.login(email, password)
+            .onSuccess { enter(it) }
+            .onFailure { _message.value = it.message }
+    }
+
+    fun registerStudent(name: String, email: String, password: String) {
+        if (password.length < 6) {
+            _message.value = "Password must be at least 6 characters."
+            return
+        }
+        repository.registerStudent(name, email, password)
+            .onSuccess { enter(it) }
+            .onFailure { _message.value = it.message }
+    }
+
+    fun registerShop(
+        ownerName: String,
+        email: String,
+        password: String,
+        placeName: String,
+        type: String,
+        address: String
+    ) {
+        if (password.length < 6) {
+            _message.value = "Password must be at least 6 characters."
+            return
+        }
+        repository.registerStudyPlace(ownerName, email, password, placeName, type, address)
+            .onSuccess {
+                enter(it)
+                _message.value = "Listing submitted. Super Admin must approve it before students can see it."
+            }
+            .onFailure { _message.value = it.message }
+    }
+
+    fun changePassword(currentPassword: String, newPassword: String, confirmPassword: String) {
+        val user = requireActor() ?: return
+        if (newPassword != confirmPassword) {
+            _message.value = "New passwords do not match."
+            return
+        }
+        repository.changePassword(user, currentPassword, newPassword)
+            .onSuccess {
+                _sessionUser.value = repository.userById(user.id)
+                _message.value = "Password changed successfully."
+            }
+            .onFailure { showError(it) }
+    }
+
+    /** Recovers from a screen whose required state (user or bound place) is gone. */
+    fun resetToHome(reason: String? = null) {
+        backStack.clear()
+        _screen.value = homeFor(_sessionUser.value)
+        if (reason != null) _message.value = reason
+    }
+
+    fun logout() {
+        session.clear()
+        _sessionUser.value = null
+        backStack.clear()
+        _screen.value = Screen.Welcome
+    }
+
+    fun requireActor(): UserAccount? {
+        val user = _sessionUser.value
+        if (user == null) {
+            _message.value = "Please sign in."
+            return null
+        }
+        val fresh = repository.userById(user.id)
+        if (fresh == null || !fresh.enabled) {
+            logout()
+            _message.value = "This account is no longer active."
+            return null
+        }
+        _sessionUser.value = fresh
+        return fresh
+    }
+
+    fun boundPlaceId(): String? = requireActor()?.studyPlaceId
+
+    fun savePlace(place: StudyPlace) {
+        runCatching { repository.updatePlace(requireActor() ?: return, place) }
+            .onSuccess { _message.value = "Study place updated. Students will see this immediately." }
+            .onFailure { showError(it) }
+    }
+
+    fun addStudyArea(placeId: String, name: String, description: String, tables: List<TableType>) {
+        runCatching { repository.addStudyArea(requireActor() ?: return, placeId, name, description, tables) }
+            .onSuccess { _message.value = "Study area added." }
+            .onFailure { showError(it) }
+    }
+
+    fun updateStudyArea(placeId: String, area: StudyArea) {
+        runCatching { repository.updateStudyArea(requireActor() ?: return, placeId, area) }
+            .onSuccess { _message.value = "Area updated." }
+            .onFailure { showError(it) }
+    }
+
+    fun removeStudyArea(placeId: String, areaId: String) {
+        runCatching { repository.removeStudyArea(requireActor() ?: return, placeId, areaId) }
+            .onFailure { showError(it) }
+    }
+
+    fun saveMenuItem(item: MenuItem) {
+        runCatching { repository.upsertMenuItem(requireActor() ?: return, item) }
+            .onSuccess { _message.value = "Menu updated." }
+            .onFailure { showError(it) }
+    }
+
+    fun deleteMenuItem(placeId: String, itemId: String) {
+        runCatching { repository.deleteMenuItem(requireActor() ?: return, placeId, itemId) }
+            .onSuccess { _message.value = "Product removed." }
+            .onFailure { showError(it) }
+    }
+
+    fun savePromotion(promo: Promotion) {
+        runCatching { repository.upsertPromotion(requireActor() ?: return, promo) }
+            .onSuccess { _message.value = "Promotion saved." }
+            .onFailure { showError(it) }
+    }
+
+    fun deletePromotion(placeId: String, promoId: String) {
+        runCatching { repository.deletePromotion(requireActor() ?: return, placeId, promoId) }
+            .onFailure { showError(it) }
+    }
+
+    fun setReservationStatus(id: String, status: ReservationStatus) {
+        runCatching { repository.updateReservationStatus(requireActor() ?: return, id, status) }
+            .onSuccess { _message.value = "Reservation ${status.name.lowercase()}." }
+            .onFailure { showError(it) }
+    }
+
+    fun replyToReview(reviewId: String, reply: String) {
+        runCatching { repository.replyToReview(requireActor() ?: return, reviewId, reply) }
+            .onSuccess { _message.value = "Reply posted." }
+            .onFailure { showError(it) }
+    }
+
+    fun book(
+        placeId: String,
+        areaName: String,
+        date: String,
+        startHour: Int,
+        hours: Int,
+        partySize: Int,
+        tableTypeId: String,
+        notes: String
+    ) {
+        val actor = requireActor() ?: return
+        repository.createReservation(actor, placeId, areaName, date, startHour, hours, partySize, tableTypeId, notes)
+            .onSuccess { _message.value = "Reservation requested. Wait for the shop to accept it." }
+            .onFailure { showError(it) }
+    }
+
+    fun payReservation(reservationId: String, amount: Double, paymentMethod: String) {
+        val actor = requireActor() ?: return
+        // On success the payment screen switches to its "Booking confirmed" state, so no snackbar.
+        repository.payReservation(actor, reservationId, amount, paymentMethod)
+            .onFailure { showError(it) }
+    }
+
+    fun toggleFavorite(placeId: String) {
+        val actor = requireActor() ?: return
+        _message.value = if (repository.toggleFavorite(actor, placeId)) "Saved to favourites." else "Removed from favourites."
+    }
+
+    fun removeReservations(reservationIds: List<String>) {
+        val actor = requireActor() ?: return
+        repository.removeFromMyReservations(actor, reservationIds)
+            .onSuccess { n -> _message.value = if (n == 1) "Booking removed." else "$n bookings removed." }
+            .onFailure { showError(it) }
+    }
+
+    fun cancelReservation(reservationId: String) {
+        val actor = requireActor() ?: return
+        repository.cancelReservation(actor, reservationId)
+            .onSuccess { refunded ->
+                _message.value = if (refunded > 0) "Booking cancelled. ${peso(refunded)} will be refunded." else "Booking cancelled."
+            }
+            .onFailure { showError(it) }
+    }
+
+    fun review(placeId: String, rating: Int, comment: String) {
+        val actor = requireActor() ?: return
+        repository.addReview(actor, placeId, rating, comment)
+            .onSuccess { _message.value = "Thanks for the feedback." }
+            .onFailure { showError(it) }
+    }
+
+    fun report(targetType: String, targetId: String, reason: String) {
+        val actor = requireActor() ?: return
+        runCatching { repository.reportContent(actor, targetType, targetId, reason) }
+            .onSuccess { _message.value = "Report sent to Super Admin." }
+            .onFailure { showError(it) }
+    }
+
+    fun setPlaceStatus(placeId: String, status: PlaceStatus) {
+        runCatching { repository.setPlaceStatus(requireActor() ?: return, placeId, status) }
+            .onSuccess { _message.value = "Listing ${status.name.lowercase()}." }
+            .onFailure { showError(it) }
+    }
+
+    fun setUserEnabled(userId: String, enabled: Boolean) {
+        runCatching { repository.setUserEnabled(requireActor() ?: return, userId, enabled) }
+            .onSuccess { _message.value = if (enabled) "Account enabled." else "Account disabled." }
+            .onFailure { showError(it) }
+    }
+
+    fun createShopAdmin(name: String, email: String, password: String, placeId: String) {
+        repository.createShopAdmin(requireActor() ?: return, name, email, password, placeId)
+            .onSuccess { _message.value = "Shop Admin created for that study place only." }
+            .onFailure { showError(it) }
+    }
+
+    fun resolveReport(report: ContentReport) {
+        runCatching { repository.resolveReport(requireActor() ?: return, report.id) }
+            .onFailure { showError(it) }
+    }
+
+    fun removePlace(placeId: String) {
+        runCatching { repository.removePlace(requireActor() ?: return, placeId) }
+            .onSuccess { _message.value = "Listing removed from the student directory." }
+            .onFailure { showError(it) }
+    }
+
+    fun averageRating(reviews: List<Review>): Double {
+        if (reviews.isEmpty()) return 0.0
+        return reviews.map { it.rating }.average()
+    }
+
+    private fun enter(user: UserAccount) {
+        session.userId = user.id
+        _sessionUser.value = user
+        backStack.clear()
+        _screen.value = homeFor(user)
+    }
+
+    private fun homeFor(user: UserAccount?): Screen = when (user?.role) {
+        UserRole.SUPER_ADMIN -> Screen.SuperDashboard
+        UserRole.SHOP_ADMIN -> Screen.ShopDashboard
+        UserRole.STUDENT -> Screen.StudentHome
+        null -> Screen.Welcome
+    }
+
+    private fun showError(error: Throwable) {
+        _message.value = when (error) {
+            is ForbiddenActionException -> error.message
+            else -> error.message ?: "Something went wrong."
+        }
+    }
+}

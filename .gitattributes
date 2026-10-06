@@ -1,0 +1,5 @@
+# Normalize text files; keep the Unix wrapper script runnable on macOS/Linux.
+* text=auto
+gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary
