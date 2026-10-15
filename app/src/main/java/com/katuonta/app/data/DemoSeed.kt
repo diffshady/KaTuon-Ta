@@ -196,14 +196,14 @@ internal fun demoSeed(): StudyHubState {
     )
 
     val users = listOf(
-        UserAccount("user_super", "KaTuon Ta Super Admin", "superadmin@katuonta.app", "admin123", UserRole.SUPER_ADMIN),
-        UserAccount("user_philomath", "Philomath Admin", "philomath@katuonta.app", "shop123", UserRole.SHOP_ADMIN, PLACE_PHILOMATH),
-        UserAccount("user_thnk", "ThnK Admin", "thnk@katuonta.app", "shop123", UserRole.SHOP_ADMIN, PLACE_THNK),
-        UserAccount("user_akbri", "AKBRI Admin", "akbri@katuonta.app", "shop123", UserRole.SHOP_ADMIN, PLACE_AKBRI),
-        UserAccount("user_gensan_library", "Public Library Admin", "library@katuonta.app", "shop123", UserRole.SHOP_ADMIN, PLACE_GENSAN_LIBRARY),
-        UserAccount("user_workstation", "Workstation Admin", "workstation@katuonta.app", "shop123", UserRole.SHOP_ADMIN, PLACE_WORKSTATION),
-        UserAccount("user_student", "Alex Rivera", "student@katuonta.app", "student123", UserRole.STUDENT),
-        UserAccount("user_student_2", "Mia Santos", "mia@katuonta.app", "student123", UserRole.STUDENT)
+        UserAccount("user_super", "KaTuon Ta Super Admin", "superadmin@katuonta.app", UserRole.SUPER_ADMIN),
+        UserAccount("user_philomath", "Philomath Admin", "philomath@katuonta.app", UserRole.SHOP_ADMIN, PLACE_PHILOMATH),
+        UserAccount("user_thnk", "ThnK Admin", "thnk@katuonta.app", UserRole.SHOP_ADMIN, PLACE_THNK),
+        UserAccount("user_akbri", "AKBRI Admin", "akbri@katuonta.app", UserRole.SHOP_ADMIN, PLACE_AKBRI),
+        UserAccount("user_gensan_library", "Public Library Admin", "library@katuonta.app", UserRole.SHOP_ADMIN, PLACE_GENSAN_LIBRARY),
+        UserAccount("user_workstation", "Workstation Admin", "workstation@katuonta.app", UserRole.SHOP_ADMIN, PLACE_WORKSTATION),
+        UserAccount("user_student", "Alex Rivera", "student@katuonta.app", UserRole.STUDENT),
+        UserAccount("user_student_2", "Mia Santos", "mia@katuonta.app", UserRole.STUDENT)
     )
 
     // A few sample bookings by the demo students so Billing and Reports have something to show.

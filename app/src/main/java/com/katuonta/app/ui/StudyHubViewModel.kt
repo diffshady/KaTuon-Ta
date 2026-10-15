@@ -67,19 +67,13 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun login(email: String, password: String) {
-        repository.login(email, password)
-            .onSuccess { enter(it) }
-            .onFailure { _message.value = it.message }
+        // Interim: replaced by AuthService sign-in in Task 5.
+        _message.value = "Sign-in is being updated."
     }
 
     fun registerStudent(name: String, email: String, password: String) {
-        if (password.length < 6) {
-            _message.value = "Password must be at least 6 characters."
-            return
-        }
-        repository.registerStudent(name, email, password)
-            .onSuccess { enter(it) }
-            .onFailure { _message.value = it.message }
+        // Interim: replaced by AuthService registration in Task 5.
+        _message.value = "Sign-up is being updated."
     }
 
     fun registerShop(application: OwnerApplication) {
@@ -122,12 +116,8 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
             _message.value = "New passwords do not match."
             return
         }
-        repository.changePassword(user, currentPassword, newPassword)
-            .onSuccess {
-                _sessionUser.value = repository.userById(user.id)
-                _message.value = "Password changed successfully."
-            }
-            .onFailure { showError(it) }
+        // Interim: replaced by AuthService.changePassword in Task 5.
+        _message.value = "Password change is being updated."
     }
 
     /** Recovers from a screen whose required state (user or bound place) is gone. */
@@ -352,9 +342,8 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun createShopAdmin(name: String, email: String, password: String, placeId: String) {
-        repository.createShopAdmin(requireActor() ?: return, name, email, password, placeId)
-            .onSuccess { _message.value = "Shop Admin created for that study place only." }
-            .onFailure { showError(it) }
+        // Interim: replaced by AuthService.createShopAdmin in Task 5.
+        _message.value = "Creating admins is being updated."
     }
 
     fun resolveReport(report: ContentReport) {

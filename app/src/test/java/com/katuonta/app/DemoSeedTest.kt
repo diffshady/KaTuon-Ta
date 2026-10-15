@@ -26,7 +26,7 @@ class DemoSeedTest {
             // Every shop has exactly one admin login.
             assertEquals(1, state.users.count { it.role == UserRole.SHOP_ADMIN && it.studyPlaceId == place.id })
         }
-        assertTrue(repo.login("akbri@katuonta.app", "shop123").isSuccess)
+        assertTrue(state.users.any { it.email == "akbri@katuonta.app" })
         assertTrue(state.places.first { it.name == "AKBRI Academy" }.weekly.days.all { it.is24Hours })
         assertTrue(state.places.first { it.name == "GenSan City Public Library" }.weekly.days.drop(5).none { it.open })
     }

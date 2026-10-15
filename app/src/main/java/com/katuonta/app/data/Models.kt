@@ -34,7 +34,6 @@ data class UserAccount(
     val id: String,
     val name: String,
     val email: String,
-    val password: String,
     val role: UserRole,
     val studyPlaceId: String? = null,
     val enabled: Boolean = true

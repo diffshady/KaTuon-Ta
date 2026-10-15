@@ -22,15 +22,29 @@ class StudyHubRepository(
     private val _state = MutableStateFlow(initial ?: demoSeed())
     val state: StateFlow<StudyHubState> = _state.asStateFlow()
 
-    fun login(email: String, password: String): Result<UserAccount> {
-        val user = _state.value.users.find {
-            it.email.equals(email.trim(), ignoreCase = true) && it.password == password
-        } ?: return Result.failure(IllegalArgumentException("Invalid email or password."))
-        if (!user.enabled) {
-            return Result.failure(ForbiddenActionException("This account has been disabled."))
+    /**
+     * Keeps a password-less copy of a signed-in Firebase user (id = Firebase uid) so bookings, reviews and the
+     * admin account lists can refer to them. Adds the user, or updates the copy that is already there.
+     */
+    fun adoptAccount(profile: com.katuonta.app.data.auth.UserProfile): UserAccount {
+        val account = UserAccount(
+            id = profile.uid,
+            name = profile.name,
+            email = profile.email,
+            role = profile.role,
+            studyPlaceId = profile.studyPlaceId,
+            enabled = !profile.disabled
+        )
+        _state.update { current ->
+            val exists = current.users.any { it.id == account.id }
+            current.copy(users = if (exists) current.users.map { if (it.id == account.id) account else it } else current.users + account)
         }
-        return Result.success(user)
+        return account
     }
+
+    /** Message if this name or email can't be used for a new account, so the check can run before Firebase is called. */
+    fun signupProblem(name: String, email: String): String? =
+        if (name.isBlank()) "Enter your name." else checkNewName(name) ?: checkNewEmail(email)
 
     /**
      * Account names must be unique (ignoring case and extra spaces) so people can be told apart on
@@ -52,17 +66,17 @@ class StudyHubRepository(
                 "An account with this email already exists."
             } else null
 
-    fun registerStudent(name: String, email: String, password: String): Result<UserAccount> {
-        if (name.isBlank() || email.isBlank() || password.length < 6) {
-            return Result.failure(IllegalArgumentException("Enter a name, email, and a password of at least 6 characters."))
+    /** [id] is the Firebase uid of the new account. */
+    fun registerStudent(name: String, email: String, id: String): Result<UserAccount> {
+        if (name.isBlank() || email.isBlank()) {
+            return Result.failure(IllegalArgumentException("Enter a name and an email."))
         }
         checkNewName(name)?.let { return Result.failure(IllegalArgumentException(it)) }
         checkNewEmail(email)?.let { return Result.failure(IllegalArgumentException(it)) }
         val user = UserAccount(
-            id = newId("user"),
+            id = id,
             name = cleanName(name),
             email = EmailRules.normalize(email),
-            password = password,
             role = UserRole.STUDENT
         )
         _state.update { it.copy(users = it.users + user) }
@@ -73,7 +87,7 @@ class StudyHubRepository(
      * A study hub owner applies to list their place. Everything is checked here (the form checks too); the place
      * starts PENDING and only goes live once a Super Admin approves it. Returns the owner's Shop Admin account.
      */
-    fun registerStudyPlace(application: OwnerApplication): Result<UserAccount> {
+    fun registerStudyPlace(application: OwnerApplication, ownerId: String = newId("user")): Result<UserAccount> {
         application.problems(_state.value.users.map { it.email }).firstOrNull()?.let { return Result.failure(IllegalArgumentException(it.second)) }
         checkNewName(application.ownerName)?.let { return Result.failure(IllegalArgumentException(it)) }
         placeNameTaken(application.placeName)?.let { return Result.failure(IllegalArgumentException(it)) }
@@ -117,10 +131,9 @@ class StudyHubRepository(
             longitude = application.longitude
         )
         val admin = UserAccount(
-            id = newId("user"),
+            id = ownerId,
             name = cleanName(application.ownerName),
             email = email,
-            password = application.password,
             role = UserRole.SHOP_ADMIN,
             studyPlaceId = placeId
         )
@@ -830,23 +843,22 @@ class StudyHubRepository(
         actor: UserAccount,
         name: String,
         email: String,
-        password: String,
+        id: String,
         studyPlaceId: String
     ): Result<UserAccount> {
         AccessControl.requireSuperAdmin(actor)
         if (_state.value.places.none { it.id == studyPlaceId }) {
             return Result.failure(IllegalArgumentException("Study place not found."))
         }
-        if (name.isBlank() || password.length < 6) {
-            return Result.failure(IllegalArgumentException("Enter a name and a password of at least 6 characters."))
+        if (name.isBlank()) {
+            return Result.failure(IllegalArgumentException("Enter a name."))
         }
         checkNewName(name)?.let { return Result.failure(IllegalArgumentException(it)) }
         checkNewEmail(email)?.let { return Result.failure(IllegalArgumentException(it)) }
         val admin = UserAccount(
-            id = newId("user"),
+            id = id,
             name = cleanName(name),
             email = EmailRules.normalize(email),
-            password = password,
             role = UserRole.SHOP_ADMIN,
             studyPlaceId = studyPlaceId
         )
@@ -868,23 +880,6 @@ class StudyHubRepository(
     fun removePlace(actor: UserAccount, placeId: String) {
         AccessControl.requireSuperAdmin(actor)
         mutatePlace(placeId) { it.copy(status = PlaceStatus.DISABLED) }
-    }
-
-    fun changePassword(actor: UserAccount, currentPassword: String, newPassword: String): Result<Unit> {
-        if (actor.password != currentPassword) {
-            return Result.failure(IllegalArgumentException("Current password is incorrect."))
-        }
-        if (newPassword.length < 6) {
-            return Result.failure(IllegalArgumentException("New password must be at least 6 characters."))
-        }
-        _state.update { current ->
-            current.copy(
-                users = current.users.map {
-                    if (it.id == actor.id) it.copy(password = newPassword) else it
-                }
-            )
-        }
-        return Result.success(Unit)
     }
 
     private fun mutatePlace(placeId: String, transform: (StudyPlace) -> StudyPlace) {

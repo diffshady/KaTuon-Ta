@@ -218,14 +218,14 @@ private fun seed(): StudyHubState {
     )
 
     val users = listOf(
-        UserAccount("user_super", "KaTuon Ta Super Admin", "superadmin@katuonta.app", "admin123", UserRole.SUPER_ADMIN),
-        UserAccount("user_coffee_a", "Bean & Quiet Admin", "coffeea@katuonta.app", "shop123", UserRole.SHOP_ADMIN, TestSeed.PLACE_COFFEE_A),
-        UserAccount("user_coffee_b", "Campus Brew Admin", "coffeeb@katuonta.app", "shop123", UserRole.SHOP_ADMIN, TestSeed.PLACE_COFFEE_B),
-        UserAccount("user_library", "Library Admin", "library@katuonta.app", "shop123", UserRole.SHOP_ADMIN, TestSeed.PLACE_LIBRARY),
-        UserAccount("user_cowork", "Focus Loft Admin", "cowork@katuonta.app", "shop123", UserRole.SHOP_ADMIN, TestSeed.PLACE_COWORK),
-        UserAccount("user_owl", "Night Owl Owner", "owl@nightowl.example", "shop123", UserRole.SHOP_ADMIN, TestSeed.PLACE_PENDING),
-        UserAccount("user_student", "Alex Rivera", "student@katuonta.app", "student123", UserRole.STUDENT),
-        UserAccount("user_student_2", "Mia Santos", "mia@katuonta.app", "student123", UserRole.STUDENT)
+        UserAccount("user_super", "KaTuon Ta Super Admin", "superadmin@katuonta.app", UserRole.SUPER_ADMIN),
+        UserAccount("user_coffee_a", "Bean & Quiet Admin", "coffeea@katuonta.app", UserRole.SHOP_ADMIN, TestSeed.PLACE_COFFEE_A),
+        UserAccount("user_coffee_b", "Campus Brew Admin", "coffeeb@katuonta.app", UserRole.SHOP_ADMIN, TestSeed.PLACE_COFFEE_B),
+        UserAccount("user_library", "Library Admin", "library@katuonta.app", UserRole.SHOP_ADMIN, TestSeed.PLACE_LIBRARY),
+        UserAccount("user_cowork", "Focus Loft Admin", "cowork@katuonta.app", UserRole.SHOP_ADMIN, TestSeed.PLACE_COWORK),
+        UserAccount("user_owl", "Night Owl Owner", "owl@nightowl.example", UserRole.SHOP_ADMIN, TestSeed.PLACE_PENDING),
+        UserAccount("user_student", "Alex Rivera", "student@katuonta.app", UserRole.STUDENT),
+        UserAccount("user_student_2", "Mia Santos", "mia@katuonta.app", UserRole.STUDENT)
     )
 
     val menu = listOf(

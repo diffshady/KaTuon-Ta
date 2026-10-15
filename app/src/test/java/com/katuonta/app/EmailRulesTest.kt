@@ -36,16 +36,16 @@ class EmailRulesTest {
     @Test
     fun accountNamesAndStudyPlaceNamesMustBeUnique() {
         val repo = StudyHubRepository(initial = TestSeed.state())
-        assertTrue(repo.registerStudent("Stephen Curry", "steph@gmail.com", "secret1").isSuccess)
+        assertTrue(repo.registerStudent("Stephen Curry", "steph@gmail.com", "uid-1").isSuccess)
         val nameMessage = "An account named \"Stephen Curry\" already exists. Add a middle initial or a nickname to make yours different."
-        assertEquals(nameMessage, repo.registerStudent("  stephen   CURRY ", "stephen.c@yahoo.com", "secret1").exceptionOrNull()?.message)
+        assertEquals(nameMessage, repo.registerStudent("  stephen   CURRY ", "stephen.c@yahoo.com", "uid-1").exceptionOrNull()?.message)
         assertEquals(nameMessage, repo.registerStudyPlace(ownerApp("Stephen Curry", "owner2@gmail.com", "Splash Cafe")).exceptionOrNull()?.message)
         val superAdmin = repo.userById("user_super")!!
-        assertEquals(nameMessage, repo.createShopAdmin(superAdmin, "Stephen Curry", "admin2@gmail.com", "secret1", TestSeed.PLACE_COFFEE_A).exceptionOrNull()?.message)
+        assertEquals(nameMessage, repo.createShopAdmin(superAdmin, "Stephen Curry", "admin2@gmail.com", "uid-1", TestSeed.PLACE_COFFEE_A).exceptionOrNull()?.message)
         // A different name (middle initial) is fine.
-        assertTrue(repo.registerStudent("Stephen W. Curry", "stephen.c@yahoo.com", "secret1").isSuccess)
+        assertTrue(repo.registerStudent("Stephen W. Curry", "stephen.c@yahoo.com", "uid-1").isSuccess)
         // Seeded names are taken too.
-        assertTrue(repo.registerStudent("alex rivera", "alex2@gmail.com", "secret1").isFailure)
+        assertTrue(repo.registerStudent("alex rivera", "alex2@gmail.com", "uid-1").isFailure)
 
         val copy = repo.registerStudyPlace(ownerApp("Owner", "owner@gmail.com", "bean AND  quiet coffee"))
         assertEquals("A study place called \"Bean & Quiet Coffee\" already exists. Please use a different name.",
@@ -63,14 +63,14 @@ class EmailRulesTest {
     @Test
     fun registrationUsesTheRules() {
         val repo = StudyHubRepository(initial = TestSeed.state())
-        val bad = repo.registerStudent("Stephen Curry", "Steph@gmail.comsdsadsdasd", "secret1")
+        val bad = repo.registerStudent("Stephen Curry", "Steph@gmail.comsdsadsdasd", "uid-1")
         assertEquals("Did you mean steph@gmail.com?", bad.exceptionOrNull()?.message)
 
-        val ok = repo.registerStudent("Stephen Curry", "  Steph@Gmail.com ", "secret1").getOrThrow()
+        val ok = repo.registerStudent("Stephen Curry", "  Steph@Gmail.com ", "uid-1").getOrThrow()
         assertEquals("steph@gmail.com", ok.email)
         assertEquals("An account with this email already exists.",
-            repo.registerStudent("Other", "STEPH@gmail.com", "secret1").exceptionOrNull()?.message)
-        assertTrue(repo.login("Steph@gmail.com", "secret1").isSuccess)
+            repo.registerStudent("Other", "STEPH@gmail.com", "uid-1").exceptionOrNull()?.message)
+        assertEquals("steph@gmail.com", repo.userById("uid-1")?.email)
     }
 }
 
