@@ -66,6 +66,12 @@ class StudyHubRepository(
                 "An account with this email already exists."
             } else null
 
+    /** First problem with an owner's application (form rules, name, place name), checked before Firebase is called. */
+    fun ownerApplicationProblem(application: OwnerApplication): String? =
+        application.problems(_state.value.users.map { it.email }).firstOrNull()?.second
+            ?: checkNewName(application.ownerName)
+            ?: placeNameTaken(application.placeName)
+
     /** [id] is the Firebase uid of the new account. */
     fun registerStudent(name: String, email: String, id: String): Result<UserAccount> {
         if (name.isBlank() || email.isBlank()) {
@@ -87,12 +93,13 @@ class StudyHubRepository(
      * A study hub owner applies to list their place. Everything is checked here (the form checks too); the place
      * starts PENDING and only goes live once a Super Admin approves it. Returns the owner's Shop Admin account.
      */
-    fun registerStudyPlace(application: OwnerApplication, ownerId: String = newId("user")): Result<UserAccount> {
-        application.problems(_state.value.users.map { it.email }).firstOrNull()?.let { return Result.failure(IllegalArgumentException(it.second)) }
-        checkNewName(application.ownerName)?.let { return Result.failure(IllegalArgumentException(it)) }
-        placeNameTaken(application.placeName)?.let { return Result.failure(IllegalArgumentException(it)) }
+    fun registerStudyPlace(
+        application: OwnerApplication,
+        ownerId: String = newId("user"),
+        placeId: String = newId("place")
+    ): Result<UserAccount> {
+        ownerApplicationProblem(application)?.let { return Result.failure(IllegalArgumentException(it)) }
         val email = EmailRules.normalize(application.email)
-        val placeId = newId("place")
         val place = StudyPlace(
             id = placeId,
             name = application.placeName.trim().replace(Regex("\\s+"), " "),

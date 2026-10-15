@@ -298,22 +298,20 @@ fun SuperAccountsScreen(
     snackbar: SnackbarHostState,
     onBack: () -> Unit,
     onEnabled: (String, Boolean) -> Unit,
-    onCreateAdmin: (String, String, String, String) -> Unit
+    onCreateAdmin: (name: String, email: String, placeId: String) -> Unit
 ) {
     var name by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("shop123") }
     var placeId by rememberSaveable { mutableStateOf(hub.places.firstOrNull()?.id.orEmpty()) }
     val accounts = hub.users.filter { it.role == if (shops) UserRole.SHOP_ADMIN else UserRole.STUDENT }
 
     HubScaffold(title = if (shops) "Shop accounts" else "Student accounts", snackbarHostState = snackbar, onBack = onBack) { padding ->
         AdminColumn(padding) {
             if (shops) SectionCard("Create a Shop Admin") {
-                Text("The account can only manage the study place you pick.", fontSize = 13.sp, color = MutedInk)
+                Text("The account can only manage the study place you pick. A temporary password is emailed to them, and they must change it when they first sign in.", fontSize = 13.sp, color = MutedInk)
                 HubField(name, { name = it }, "Name")
                 HubField(email, { email = it }, "Email", keyboardType = KeyboardType.Email,
                     error = if (email.contains('@') && email.substringAfter('@').contains('.')) EmailRules.problem(email) else null)
-                HubField(password, { password = it }, "Password", password = true)
                 Text("Study place", fontSize = 13.sp, color = MutedInk, fontWeight = FontWeight.SemiBold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     hub.places.forEach { place ->
@@ -329,7 +327,7 @@ fun SuperAccountsScreen(
                     }
                 }
                 PrimaryAction("Create Shop Admin", enabled = name.isNotBlank() && email.isNotBlank() && placeId.isNotBlank()) {
-                    onCreateAdmin(name, email, password, placeId)
+                    onCreateAdmin(name, email, placeId)
                 }
             }
             Text(

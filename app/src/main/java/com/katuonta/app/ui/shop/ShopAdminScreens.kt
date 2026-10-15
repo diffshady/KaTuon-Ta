@@ -1,5 +1,6 @@
 package com.katuonta.app.ui.shop
 
+import com.katuonta.app.ui.auth.PasswordChangeForm
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
@@ -593,22 +594,14 @@ private fun PromoRow(promo: Promotion, onSave: (Promotion) -> Unit, onDelete: (S
 fun ShopChangePasswordScreen(
     snackbar: SnackbarHostState,
     onBack: () -> Unit,
-    onChangePassword: (String, String, String) -> Unit
+    onSendCode: () -> Unit,
+    onChangePassword: (current: String, new: String, confirm: String, code: String) -> Unit
 ) {
-    var currentPassword by rememberSaveable { mutableStateOf("") }
-    var newPassword by rememberSaveable { mutableStateOf("") }
-    var confirmPassword by rememberSaveable { mutableStateOf("") }
-
     HubScaffold(title = "Change password", snackbarHostState = snackbar, onBack = onBack) { padding ->
         ShopColumn(padding) {
-            PageHeader("Update your password", "Use at least 6 characters.")
+            PageHeader("Update your password", "Use at least 8 characters.")
             SectionCard("") {
-                HubField(currentPassword, { currentPassword = it }, "Current password", password = true)
-                HubField(newPassword, { newPassword = it }, "New password", password = true)
-                HubField(confirmPassword, { confirmPassword = it }, "Confirm new password", password = true)
-                PrimaryAction("Update password") {
-                    onChangePassword(currentPassword, newPassword, confirmPassword)
-                }
+                PasswordChangeForm("Current password", onSendCode, onChangePassword)
             }
         }
     }

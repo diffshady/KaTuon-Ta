@@ -12,6 +12,9 @@ import com.katuonta.app.data.UserAccount
 import com.katuonta.app.ui.auth.LoginScreen
 import com.katuonta.app.ui.auth.RegisterScreen
 import com.katuonta.app.ui.reports.ReportsScreen
+import com.katuonta.app.ui.auth.ForceChangePasswordScreen
+import com.katuonta.app.ui.auth.ForgotPasswordScreen
+import com.katuonta.app.ui.auth.VerifyEmailBanner
 import com.katuonta.app.ui.shop.ShopChangePasswordScreen
 import com.katuonta.app.ui.shop.BillingActions
 import com.katuonta.app.ui.shop.ShopBillingScreen
@@ -40,6 +43,7 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
     val currentUser = sessionUser
     val hub by viewModel.hubState.collectAsState()
     val message by viewModel.message.collectAsState()
+    val emailVerified by viewModel.emailVerified.collectAsState()
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(message) {
@@ -56,6 +60,7 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
         onBack = onBack,
         onSubmit = viewModel::login,
         onRegister = { viewModel.goTo(Screen.Register(asShop = admin)) },
+        onForgot = { viewModel.goTo(Screen.ForgotPassword) },
         admin = admin
     )
 
@@ -94,18 +99,38 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
             initialAsShop = current.asShop
         )
 
-        Screen.StudentHome -> SignedIn { user ->
-            DiscoverScreen(
-                user = user,
-                hub = hub,
-                favoriteIds = hub.favorites[user.id].orEmpty(),
+        Screen.ForgotPassword -> ForgotPasswordScreen(
+            snackbar = snackbar,
+            onBack = { viewModel.back() },
+            onSubmit = viewModel::forgotPassword
+        )
+
+        Screen.ForceChangePassword -> SignedIn {
+            ForceChangePasswordScreen(
                 snackbar = snackbar,
-                onOpenPlace = { viewModel.goTo(Screen.PlaceDetail(it)) },
-                onToggleFavorite = viewModel::toggleFavorite,
-                onMyReservations = { viewModel.goTo(Screen.StudentReservations) },
-                onAccount = { viewModel.goTo(Screen.Login()) },
+                onSendCode = viewModel::sendCode,
+                onSubmit = viewModel::changePassword,
                 onLogout = viewModel::logout
             )
+        }
+
+        Screen.StudentHome -> SignedIn { user ->
+            androidx.compose.foundation.layout.Column {
+                if (!emailVerified) {
+                    VerifyEmailBanner(onResend = viewModel::resendVerification, onVerified = viewModel::refreshVerified)
+                }
+                DiscoverScreen(
+                    user = user,
+                    hub = hub,
+                    favoriteIds = hub.favorites[user.id].orEmpty(),
+                    snackbar = snackbar,
+                    onOpenPlace = { viewModel.goTo(Screen.PlaceDetail(it)) },
+                    onToggleFavorite = viewModel::toggleFavorite,
+                    onMyReservations = { viewModel.goTo(Screen.StudentReservations) },
+                    onAccount = { viewModel.goTo(Screen.Login()) },
+                    onLogout = viewModel::logout
+                )
+            }
         }
 
         is Screen.PlaceDetail -> SignedIn { user ->
@@ -324,9 +349,8 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
             ShopChangePasswordScreen(
                 snackbar = snackbar,
                 onBack = { viewModel.back() },
-                onChangePassword = { current, new, confirm ->
-                    viewModel.changePassword(current, new, confirm)
-                }
+                onSendCode = viewModel::sendCode,
+                onChangePassword = viewModel::changePassword
             )
         }
 

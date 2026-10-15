@@ -16,9 +16,9 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isSuperAdmin());
 
-      // A student creates their own profile, and only as a plain student.
+      // Students and study-place owners create their own profile; never as a Super Admin.
       allow create: if signedIn() && request.auth.uid == uid
-        && request.resource.data.role == 'STUDENT'
+        && request.resource.data.role in ['STUDENT', 'SHOP_ADMIN']
         && request.resource.data.mustChangePassword == false
         && request.resource.data.disabled == false;
 

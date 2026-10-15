@@ -2,6 +2,7 @@ package com.katuonta.app.ui
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.katuonta.app.StudyHubApplication
 import com.katuonta.app.data.ContentReport
 import com.katuonta.app.data.ForbiddenActionException
@@ -13,7 +14,9 @@ import com.katuonta.app.data.WeeklySchedule
 import com.katuonta.app.data.Promotion
 import com.katuonta.app.data.ReservationStatus
 import com.katuonta.app.data.Review
-import com.katuonta.app.data.SessionStore
+import com.katuonta.app.data.auth.AuthService
+import com.katuonta.app.data.auth.SignedIn
+import com.katuonta.app.data.auth.UserProfile
 import com.katuonta.app.data.StudyArea
 import com.katuonta.app.data.StudyHubRepository
 import com.katuonta.app.data.StudyPlace
@@ -25,12 +28,22 @@ import com.katuonta.app.data.UserRole
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 class StudyHubViewModel(application: Application) : AndroidViewModel(application) {
     val repository: StudyHubRepository = (application as StudyHubApplication).repository
-    private val session = SessionStore(application)
+    private val auth: AuthService = (application as StudyHubApplication).authService
 
     val hubState = repository.state
+
+    /** The signed-in user's Firebase profile (carries the temp-password flag); null when signed out. */
+    private var profile: UserProfile? = null
+
+    private val _emailVerified = MutableStateFlow(true)
+    val emailVerified: StateFlow<Boolean> = _emailVerified.asStateFlow()
+
+    /** Ignores taps on a button while its network call is still running. */
+    private var working = false
 
     private val _sessionUser = MutableStateFlow<UserAccount?>(null)
     val sessionUser: StateFlow<UserAccount?> = _sessionUser.asStateFlow()
@@ -44,12 +57,7 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
     private val backStack = ArrayDeque<Screen>()
 
     init {
-        session.userId?.let { id ->
-            repository.userById(id)?.takeIf { it.enabled }?.let { user ->
-                _sessionUser.value = user
-                _screen.value = homeFor(user)
-            }
-        }
+        viewModelScope.launch { auth.restoreSession()?.let(::enter) }
     }
 
     fun goTo(screen: Screen) {
@@ -67,22 +75,98 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun login(email: String, password: String) {
-        // Interim: replaced by AuthService sign-in in Task 5.
-        _message.value = "Sign-in is being updated."
+        launchOnce {
+            auth.signIn(email, password)
+                .onSuccess(::enter)
+                .onFailure { showError(it) }
+        }
     }
 
     fun registerStudent(name: String, email: String, password: String) {
-        // Interim: replaced by AuthService registration in Task 5.
-        _message.value = "Sign-up is being updated."
+        if (password.length < 6) {
+            _message.value = "Password must be at least 6 characters."
+            return
+        }
+        repository.signupProblem(name, email)?.let { _message.value = it; return }
+        launchOnce {
+            auth.registerStudent(name, email, password)
+                .onSuccess {
+                    enter(it)
+                    _message.value = "Account created. We emailed you a link to verify your email."
+                }
+                .onFailure { showError(it) }
+        }
     }
 
     fun registerShop(application: OwnerApplication) {
-        repository.registerStudyPlace(application)
-            .onSuccess {
-                enter(it)
-                _message.value = "Application submitted. A Super Admin will review your permit before students can see your listing."
+        repository.ownerApplicationProblem(application)?.let { _message.value = it; return }
+        val placeId = StudyHubRepository.newId("place")
+        launchOnce {
+            auth.registerOwner(application.ownerName, application.email, application.password, placeId)
+                .onSuccess { signedIn ->
+                    repository.registerStudyPlace(application, ownerId = signedIn.profile.uid, placeId = placeId)
+                        .onSuccess {
+                            enter(signedIn)
+                            _message.value = "Application submitted. Verify your email, then a Super Admin will review your permit before students can see your listing."
+                        }
+                        .onFailure { showError(it) }
+                }
+                .onFailure { showError(it) }
+        }
+    }
+
+    fun forgotPassword(email: String) {
+        if (email.isBlank()) {
+            _message.value = "Enter your email."
+            return
+        }
+        launchOnce {
+            auth.forgotPassword(email)
+                .onSuccess { _message.value = "If an account exists for that email, we sent a link to reset the password." }
+                .onFailure { showError(it) }
+        }
+    }
+
+    fun sendCode() {
+        launchOnce {
+            auth.requestOtp()
+                .onSuccess { _message.value = "We emailed you a 6-digit code. It expires in 10 minutes." }
+                .onFailure { showError(it) }
+        }
+    }
+
+    fun resendVerification() {
+        launchOnce {
+            auth.resendVerification()
+                .onSuccess { _message.value = "Verification email sent." }
+                .onFailure { showError(it) }
+        }
+    }
+
+    /** Called from the "I've verified" button. */
+    fun refreshVerified() {
+        launchOnce {
+            _emailVerified.value = auth.refreshVerified()
+            _message.value = if (_emailVerified.value) "Email verified. Thank you!" else "Not verified yet. Open the link in the email first."
+        }
+    }
+
+    private fun launchOnce(block: suspend () -> Unit) {
+        if (working) return
+        working = true
+        viewModelScope.launch {
+            try {
+                block()
+            } finally {
+                working = false
             }
-            .onFailure { _message.value = it.message }
+        }
+    }
+
+    private fun requireVerified(actor: UserAccount): Boolean {
+        if (canBookOrPay(actor, _emailVerified.value)) return true
+        _message.value = "Verify your email first. Open the link we emailed you, then tap \"I've verified\"."
+        return false
     }
 
     fun resubmitRegistration(placeId: String, permitNumber: String, permitPhoto: String?) {
@@ -110,14 +194,24 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
             .onFailure { showError(it) }
     }
 
-    fun changePassword(currentPassword: String, newPassword: String, confirmPassword: String) {
-        val user = requireActor() ?: return
+    fun changePassword(currentPassword: String, newPassword: String, confirmPassword: String, code: String) {
+        requireActor() ?: return
         if (newPassword != confirmPassword) {
             _message.value = "New passwords do not match."
             return
         }
-        // Interim: replaced by AuthService.changePassword in Task 5.
-        _message.value = "Password change is being updated."
+        launchOnce {
+            auth.changePassword(currentPassword, newPassword, code)
+                .onSuccess { updated ->
+                    profile = updated
+                    _message.value = "Password changed successfully."
+                    if (_screen.value == Screen.ForceChangePassword) {
+                        backStack.clear()
+                        _screen.value = homeFor(_sessionUser.value)
+                    }
+                }
+                .onFailure { showError(it) }
+        }
     }
 
     /** Recovers from a screen whose required state (user or bound place) is gone. */
@@ -128,7 +222,9 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun logout() {
-        session.clear()
+        auth.signOut()
+        profile = null
+        _emailVerified.value = true
         _sessionUser.value = null
         backStack.clear()
         _screen.value = Screen.Welcome
@@ -275,6 +371,7 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
         notes: String
     ) {
         val actor = requireActor() ?: return
+        if (!requireVerified(actor)) return
         repository.createReservation(actor, placeId, areaName, date, startHour, hours, partySize, tableTypeId, notes)
             .onSuccess { _message.value = "Reservation requested. Wait for the shop to accept it." }
             .onFailure { showError(it) }
@@ -282,6 +379,7 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
 
     fun payReservation(reservationId: String, amount: Double, paymentMethod: String) {
         val actor = requireActor() ?: return
+        if (!requireVerified(actor)) return
         // On success the payment screen switches to its "Booking confirmed" state, so no snackbar.
         repository.payReservation(actor, reservationId, amount, paymentMethod)
             .onFailure { showError(it) }
@@ -336,14 +434,29 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setUserEnabled(userId: String, enabled: Boolean) {
-        runCatching { repository.setUserEnabled(requireActor() ?: return, userId, enabled) }
-            .onSuccess { _message.value = if (enabled) "Account enabled." else "Account disabled." }
+        val actor = requireActor() ?: return
+        runCatching { repository.setUserEnabled(actor, userId, enabled) }
+            .onSuccess {
+                _message.value = if (enabled) "Account enabled." else "Account disabled."
+                // Also block (or allow) sign-in itself. Seeded demo users have no Firebase profile, so a miss is fine.
+                val admin = profile ?: return
+                viewModelScope.launch { auth.setDisabled(admin, userId, !enabled) }
+            }
             .onFailure { showError(it) }
     }
 
-    fun createShopAdmin(name: String, email: String, password: String, placeId: String) {
-        // Interim: replaced by AuthService.createShopAdmin in Task 5.
-        _message.value = "Creating admins is being updated."
+    fun createShopAdmin(name: String, email: String, placeId: String) {
+        val admin = profile ?: return
+        requireActor() ?: return
+        repository.signupProblem(name, email)?.let { _message.value = it; return }
+        launchOnce {
+            auth.createShopAdmin(admin, name, email, placeId)
+                .onSuccess { created ->
+                    repository.adoptAccount(created)
+                    _message.value = "Shop Admin created. A temporary password was emailed to ${created.email}."
+                }
+                .onFailure { showError(it) }
+        }
     }
 
     fun resolveReport(report: ContentReport) {
@@ -362,11 +475,12 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
         return reviews.map { it.rating }.average()
     }
 
-    private fun enter(user: UserAccount) {
-        session.userId = user.id
-        _sessionUser.value = user
+    private fun enter(signedIn: SignedIn) {
+        profile = signedIn.profile
+        _emailVerified.value = signedIn.emailVerified
+        _sessionUser.value = repository.adoptAccount(signedIn.profile)
         backStack.clear()
-        _screen.value = homeFor(user)
+        _screen.value = nextScreenAfterSignIn(signedIn)
     }
 
     private fun homeFor(user: UserAccount?): Screen = when (user?.role) {

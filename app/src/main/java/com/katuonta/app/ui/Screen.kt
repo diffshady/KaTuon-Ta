@@ -4,6 +4,8 @@ sealed class Screen {
     data object Welcome : Screen()
     data class Login(val admin: Boolean = false) : Screen()
     data class Register(val asShop: Boolean = false) : Screen()
+    data object ForgotPassword : Screen()
+    data object ForceChangePassword : Screen()
     data object StudentHome : Screen()
     data class PlaceDetail(val placeId: String) : Screen()
     data object StudentReservations : Screen()

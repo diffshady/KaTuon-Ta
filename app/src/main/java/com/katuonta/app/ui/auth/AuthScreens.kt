@@ -113,6 +113,7 @@ fun LoginScreen(
     onBack: () -> Unit,
     onSubmit: (String, String) -> Unit,
     onRegister: () -> Unit,
+    onForgot: () -> Unit,
     admin: Boolean = false
 ) {
     var email by rememberSaveable { mutableStateOf("") }
@@ -154,7 +155,7 @@ fun LoginScreen(
                 keyboardActions = KeyboardActions(onDone = { submit() }),
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(2.dp))
+            TextButton(onClick = onForgot) { Text("Forgot password?", color = BlueMid, fontSize = 13.sp) }
             PrimaryAction("Sign in", onClick = submit)
         }
         AuthSwitch(

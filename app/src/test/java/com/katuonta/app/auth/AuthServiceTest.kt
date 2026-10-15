@@ -72,6 +72,16 @@ class AuthServiceTest {
     }
 
     @Test
+    fun registerOwner_creates_shop_admin_profile_bound_to_place() = runBlocking {
+        val r = service.registerOwner("Juan Dela Cruz", "Juan@Gmail.com", "password1", "place_x").getOrThrow()
+        assertEquals(UserRole.SHOP_ADMIN, r.profile.role)
+        assertEquals("place_x", r.profile.studyPlaceId)
+        assertFalse(r.profile.mustChangePassword)
+        assertEquals(1, backend.verificationsSent)
+        assertEquals("juan@gmail.com", store.profiles[r.profile.uid]!!.email)
+    }
+
+    @Test
     fun createShopAdmin_requires_super_admin() = runBlocking {
         val student = UserProfile("s", "S", "s@x.com", UserRole.STUDENT)
         val r = service.createShopAdmin(student, "Owner One", "o@gmail.com", "place1")

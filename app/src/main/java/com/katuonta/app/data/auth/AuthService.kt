@@ -39,6 +39,15 @@ class AuthService(
         return Result.success(SignedIn(profile, emailVerified = false))
     }
 
+    /** A study-place owner signs themselves up; their place is created locally as PENDING by the caller. */
+    suspend fun registerOwner(name: String, email: String, password: String, studyPlaceId: String): Result<SignedIn> {
+        val user = backend.signUp(EmailRules.normalize(email), password).getOrElse { return Result.failure(it) }
+        val profile = UserProfile(user.uid, name.trim(), user.email, UserRole.SHOP_ADMIN, studyPlaceId)
+        profiles.save(profile).getOrElse { return Result.failure(it) }
+        backend.sendVerificationEmail()
+        return Result.success(SignedIn(profile, emailVerified = false))
+    }
+
     suspend fun createShopAdmin(actor: UserProfile, name: String, email: String, studyPlaceId: String): Result<UserProfile> {
         if (actor.role != UserRole.SUPER_ADMIN || actor.disabled) {
             return Result.failure(ForbiddenActionException("Only the Super Admin can perform this action."))
