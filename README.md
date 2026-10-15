@@ -36,21 +36,28 @@ Run the unit tests with:
 ./gradlew testDebugUnitTest
 ```
 
-## Demo accounts
+## Accounts and security setup
 
-| Role | Email | Password |
-|---|---|---|
-| Super Admin | superadmin@katuonta.app | admin123 |
-| Shop Admin – Bean & Quiet Coffee | coffeea@katuonta.app | shop123 |
-| Shop Admin – Campus Brew | coffeeb@katuonta.app | shop123 |
-| Shop Admin – Riverside Public Library | library@katuonta.app | shop123 |
-| Shop Admin – Focus Loft Coworking | cowork@katuonta.app | shop123 |
-| Student – Alex Rivera | student@katuonta.app | student123 |
-| Student – Mia Santos | mia@katuonta.app | student123 |
+Accounts use **Firebase Authentication** (free Spark plan); profiles live in **Firestore**. One-time setup:
+
+1. Create a Firebase project, add an Android app with package `com.katuonta.app`, and put its `google-services.json` in `app/`.
+2. Authentication → Sign-in method → enable **Email/Password**. Create a Firestore database.
+3. Firestore → Rules → paste `firestore.rules` from the project root → **Publish**.
+4. Create a free [EmailJS](https://www.emailjs.com) service and template (recipient `{{to_email}}`, body `{{message}}`) and add to `local.properties`:
+   ```
+   emailjs.serviceId=...
+   emailjs.templateId=...
+   emailjs.publicKey=...
+   ```
+5. Create the first Super Admin by hand: Authentication → Add user, then in Firestore add `users/<that user's UID>` with fields `uid`, `name`, `email` (strings), `role` = `SUPER_ADMIN`, `mustChangePassword` = `false`, `disabled` = `false`.
+
+How it works: students verify their email by link before booking or paying; the Super Admin creates Shop Admins, who get a temporary password by email and must change it (with a 6-digit emailed code) on first sign-in; "Forgot password" sends Firebase's reset link. The 6-digit codes are made and checked in the app, so this is demo-grade security.
+
+The sample shop admins in the demo data (e.g. `akbri@katuonta.app`) are placeholders and cannot sign in; create a real Shop Admin for each place from the Super Admin screen.
 
 ## Notes and limitations
 
-- **No database yet.** All data lives in memory (`data/StudyHubRepository.kt`, seeded by `seed()`), so bookings, payments and new accounts reset when the app restarts. Only the signed-in user is remembered.
+- **Accounts are online, other data is local.** Sign-in is handled by Firebase, but places, bookings and payments are still stored on each device (`data/StudyHubRepository.kt`), so they are not shared between phones.
 - **Payments are simulated** — no real money is charged.
 - Demo places, addresses and map pins are fictional (approximate locations in General Santos City).
 
