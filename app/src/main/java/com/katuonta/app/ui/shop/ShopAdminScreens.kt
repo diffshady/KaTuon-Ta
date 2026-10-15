@@ -1,6 +1,26 @@
 package com.katuonta.app.ui.shop
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.katuonta.app.ui.components.IconBadge
+import com.katuonta.app.ui.components.Stat
+import com.katuonta.app.ui.components.StatGrid
+import com.katuonta.app.ui.components.LocationField
+import com.katuonta.app.ui.components.IconText
+import com.katuonta.app.ui.components.StarRow
+import com.katuonta.app.ui.components.menuIcon
+import com.katuonta.app.ui.components.placeIcon
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import com.katuonta.app.ui.components.LocalPhoto
+import com.katuonta.app.ui.components.rememberPhotoPicker
+import com.katuonta.app.ui.theme.BrandTint
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -57,7 +77,18 @@ import com.katuonta.app.ui.components.ScreenPadding
 import com.katuonta.app.ui.components.SecondaryAction
 import com.katuonta.app.ui.components.SectionCard
 import com.katuonta.app.ui.components.SegmentedToggle
-import com.katuonta.app.ui.components.StatTile
+import com.katuonta.app.ui.components.ActivityLog
+import com.katuonta.app.ui.components.BookingProgress
+import com.katuonta.app.ui.components.PaymentReceipt
+import com.katuonta.app.ui.components.PaymentSummary
+import com.katuonta.app.data.BookingDates
+import com.katuonta.app.data.Payment
+import com.katuonta.app.data.PaymentState
+import com.katuonta.app.data.balanceFor
+import com.katuonta.app.data.paidFor
+import com.katuonta.app.data.stateFor
+import com.katuonta.app.ui.theme.DangerTint
+import androidx.compose.foundation.horizontalScroll
 import com.katuonta.app.ui.components.StatusPill
 import com.katuonta.app.ui.components.ToggleRow
 import com.katuonta.app.ui.components.Tone
@@ -68,7 +99,7 @@ import com.katuonta.app.ui.theme.WarningInk
 
 /** Standard scrolling body for shop screens. */
 @Composable
-private fun ShopColumn(padding: androidx.compose.foundation.layout.PaddingValues, content: @Composable () -> Unit) {
+internal fun ShopColumn(padding: androidx.compose.foundation.layout.PaddingValues, content: @Composable () -> Unit) {
     Column(
         Modifier
             .padding(padding)
@@ -92,46 +123,55 @@ fun ShopDashboardScreen(
     onPromos: () -> Unit,
     onReservations: () -> Unit,
     onReviews: () -> Unit,
+    onReports: () -> Unit,
+    onServices: () -> Unit,
+    onSchedule: () -> Unit,
+    onBilling: () -> Unit,
+    onResubmit: (permitNumber: String, permitPhoto: String?) -> Unit,
     onChangePassword: () -> Unit
 ) {
     HubScaffold(title = "Shop Admin", snackbarHostState = snackbar, onLogout = onLogout) { padding ->
         ShopColumn(padding) {
             PageHeader("Hi, ${user.name}", "Manage what students see for your study place.")
-            RoleCaption(user.role, place?.name)
             if (place == null) {
-                EmptyState("🔗", "No study place linked", "Ask a Super Admin to link your account to a place.")
+                EmptyState(Icons.Rounded.LinkOff, "No study place linked", "Ask a Super Admin to link your account to a place.")
             } else {
                 SectionCard("", trailing = null) {
                     PlaceHeader(place)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         StatusPill(place.status)
                     }
-                    if (place.status != PlaceStatus.APPROVED) {
-                        Text(
-                            "Students can't see this listing until a Super Admin approves it.",
-                            fontSize = 13.sp,
-                            color = WarningInk
-                        )
+                    if (place.status == PlaceStatus.DISABLED) {
+                        Text("A Super Admin has disabled this listing. Students can't see it.", fontSize = 13.sp, color = WarningInk)
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StatTile("$pendingReservations", "Pending bookings", Modifier.weight(1f), if (pendingReservations > 0) Tone.Warning else Tone.Brand)
-                    StatTile("$reviewCount", "Reviews", Modifier.weight(1f))
+                if (place.status == PlaceStatus.PENDING || place.status == PlaceStatus.REJECTED) {
+                    ApplicationStatus(place) { permit, photo -> onResubmit(permit, photo) }
                 }
+                StatGrid(listOf(
+                    Stat("$pendingReservations", "Pending bookings", Icons.Outlined.PendingActions),
+                    Stat("$reviewCount", "Reviews", Icons.Outlined.RateReview)
+                ))
                 Text("Manage", fontWeight = FontWeight.Bold, color = Ink, fontSize = 17.sp, modifier = Modifier.padding(top = 4.dp))
-                NavTile("🏪", "Place profile", "Name, logo, photos, hours, contact", onClick = onProfile)
-                NavTile("📶", "Study information", "Areas, Wi-Fi, outlets, seats, noise, rules", onClick = onStudyInfo)
-                NavTile("☕", "Menu & prices", "Food, drinks, availability", onClick = onMenu)
-                NavTile("🏷️", "Promotions", "Discounts and student deals", onClick = onPromos)
+                if (place.status == PlaceStatus.APPROVED) {
+                    NavTile(Icons.Outlined.PointOfSale, "Billing", "Walk-ins, check-in, add items, checkout & receipts", onClick = onBilling)
+                }
+                NavTile(Icons.Outlined.Storefront, "Place profile", "Name, logo, photos, contact", onClick = onProfile)
+                NavTile(Icons.Outlined.Schedule, "Schedule", "Operating hours and closed days", onClick = onSchedule)
+                NavTile(Icons.Outlined.EventSeat, "Study information", "Areas, Wi-Fi, outlets, seats, noise, rules", onClick = onStudyInfo)
+                NavTile(Icons.Outlined.RoomService, "Services", "Printing, lockers, rooms and other extras", onClick = onServices)
+                NavTile(Icons.Outlined.RestaurantMenu, "Menu & prices", "Food, drinks, availability", onClick = onMenu)
+                NavTile(Icons.Outlined.LocalOffer, "Promotions", "Discounts and student deals", onClick = onPromos)
                 NavTile(
-                    "🗓️", "Reservations", "Accept, reject or complete bookings",
+                    Icons.Outlined.EventAvailable, "Reservations", "Accept, reject or complete bookings",
                     badge = pendingReservations.takeIf { it > 0 }?.toString(),
                     onClick = onReservations
                 )
-                NavTile("⭐", "Reviews & feedback", "Reply to students", onClick = onReviews)
+                NavTile(Icons.Outlined.StarOutline, "Reviews & feedback", "Reply to students", onClick = onReviews)
+                NavTile(Icons.Outlined.BarChart, "Reports", "Income receipts, reservations, cancellations", onClick = onReports)
             }
             Text("Account", fontWeight = FontWeight.Bold, color = Ink, fontSize = 17.sp, modifier = Modifier.padding(top = 4.dp))
-            NavTile("🔒", "Change password", "Update your sign-in password", onClick = onChangePassword)
+            NavTile(Icons.Outlined.Lock, "Change password", "Update your sign-in password", onClick = onChangePassword)
         }
     }
 }
@@ -144,39 +184,61 @@ fun ShopProfileScreen(
     onSave: (StudyPlace) -> Unit
 ) {
     var name by rememberSaveable(place.id, place.name) { mutableStateOf(place.name) }
-    var logo by rememberSaveable(place.id, place.logoEmoji) { mutableStateOf(place.logoEmoji) }
-    var photos by rememberSaveable(place.id) { mutableStateOf(place.photos.joinToString(" ")) }
     var description by rememberSaveable(place.id, place.description) { mutableStateOf(place.description) }
     var address by rememberSaveable(place.id, place.address) { mutableStateOf(place.address) }
     var phone by rememberSaveable(place.id, place.contactPhone) { mutableStateOf(place.contactPhone) }
     var email by rememberSaveable(place.id, place.contactEmail) { mutableStateOf(place.contactEmail) }
     var neighborhood by rememberSaveable(place.id, place.neighborhood) { mutableStateOf(place.neighborhood) }
     var type by rememberSaveable(place.id, place.type) { mutableStateOf(place.type) }
-    var mon by rememberSaveable { mutableStateOf(place.openingHours.monday) }
-    var tue by rememberSaveable { mutableStateOf(place.openingHours.tuesday) }
-    var wed by rememberSaveable { mutableStateOf(place.openingHours.wednesday) }
-    var thu by rememberSaveable { mutableStateOf(place.openingHours.thursday) }
-    var fri by rememberSaveable { mutableStateOf(place.openingHours.friday) }
-    var sat by rememberSaveable { mutableStateOf(place.openingHours.saturday) }
-    var sun by rememberSaveable { mutableStateOf(place.openingHours.sunday) }
     var fb by rememberSaveable { mutableStateOf(place.socials.facebook) }
     var ig by rememberSaveable { mutableStateOf(place.socials.instagram) }
     var tiktok by rememberSaveable { mutableStateOf(place.socials.tiktok) }
     var web by rememberSaveable { mutableStateOf(place.socials.website) }
-    var lat by rememberSaveable { mutableStateOf(place.latitude?.toString().orEmpty()) }
-    var lng by rememberSaveable { mutableStateOf(place.longitude?.toString().orEmpty()) }
-    val coordinate = { s: String -> s.filter { it.isDigit() || it == '.' || it == '-' }.take(12) }
+    var lat by rememberSaveable(place.id, place.latitude) { mutableStateOf(place.latitude) }
+    var lng by rememberSaveable(place.id, place.longitude) { mutableStateOf(place.longitude) }
     var amenities by rememberSaveable { mutableStateOf(place.amenities.joinToString(", ")) }
+    var cover by rememberSaveable(place.id) { mutableStateOf(place.coverPhoto) }
+    var logoPhoto by rememberSaveable(place.id) { mutableStateOf(place.logoPhoto) }
+    val pickCover = rememberPhotoPicker { cover = it }
+    val pickLogo = rememberPhotoPicker(maxSide = 600) { logoPhoto = it }
 
     HubScaffold(title = "Place profile", snackbarHostState = snackbar, onBack = onBack) { padding ->
         ShopColumn(padding) {
+            SectionCard("Photos") {
+                Text("Cover photo", fontSize = 13.sp, color = MutedInk, fontWeight = FontWeight.SemiBold)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(BrandTint)
+                        .clickable(onClick = pickCover),
+                    contentAlignment = Alignment.Center
+                ) {
+                    cover?.let { LocalPhoto(it, "Cover photo", Modifier.fillMaxSize()) }
+                        ?: IconText(Icons.Rounded.AddPhotoAlternate, "Tap to add a cover photo", MutedInk, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }
+                ActionRow {
+                    SecondaryAction(if (cover == null) "Upload cover" else "Change cover", onClick = pickCover)
+                    if (cover != null) SecondaryAction("Remove", tone = Tone.Danger) { cover = null }
+                }
+                HubDivider()
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Box(Modifier.clickable(onClick = pickLogo)) { IconBadge(placeIcon(type), 72, logoPhoto) }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Shop picture", fontSize = 13.sp, color = MutedInk, fontWeight = FontWeight.SemiBold)
+                        Text("Shown on your listing card. Without one, an icon for your type of place is used.", fontSize = 12.sp, color = MutedInk)
+                        ActionRow {
+                            SecondaryAction(if (logoPhoto == null) "Upload" else "Change", onClick = pickLogo)
+                            if (logoPhoto != null) SecondaryAction("Remove", tone = Tone.Danger) { logoPhoto = null }
+                        }
+                    }
+                }
+                Text("Tap Save profile below to publish your photos.", fontSize = 12.sp, color = MutedInk)
+            }
             SectionCard("Basics") {
                 HubField(name, { name = it }, "Study place name")
                 HubField(type, { type = it }, "Type")
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HubField(logo, { logo = it }, "Logo (emoji)", modifier = Modifier.weight(1f))
-                    HubField(photos, { photos = it }, "Photos (emoji)", modifier = Modifier.weight(2f))
-                }
                 HubField(description, { description = it }, "Description", singleLine = false, minLines = 3)
                 HubField(amenities, { amenities = it }, "Facilities (comma-separated)")
             }
@@ -185,24 +247,11 @@ fun ShopProfileScreen(
                 HubField(neighborhood, { neighborhood = it }, "Neighborhood / area")
                 HubField(phone, { phone = it }, "Contact phone", keyboardType = KeyboardType.Phone)
                 HubField(email, { email = it }, "Contact email", keyboardType = KeyboardType.Email)
-                Text(
-                    "Map pin (optional): in Google Maps, long-press your shop and copy the numbers shown, e.g. 10.3302, 123.9058.",
-                    fontSize = 13.sp,
-                    color = MutedInk
+                LocationField(
+                    lat, lng, { a, b -> lat = a; lng = b },
+                    hint = "Without a pin your place only shows in List and Swipe, not on the map."
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HubField(lat, { lat = coordinate(it) }, "Latitude", modifier = Modifier.weight(1f), keyboardType = KeyboardType.Decimal)
-                    HubField(lng, { lng = coordinate(it) }, "Longitude", modifier = Modifier.weight(1f), keyboardType = KeyboardType.Decimal)
-                }
-            }
-            SectionCard("Opening hours") {
-                HubField(mon, { mon = it }, "Monday")
-                HubField(tue, { tue = it }, "Tuesday")
-                HubField(wed, { wed = it }, "Wednesday")
-                HubField(thu, { thu = it }, "Thursday")
-                HubField(fri, { fri = it }, "Friday")
-                HubField(sat, { sat = it }, "Saturday")
-                HubField(sun, { sun = it }, "Sunday")
+                if (lat == null) Text("Not on the map yet. Add a pin so nearby students can find you.", fontSize = 12.sp, color = WarningInk)
             }
             SectionCard("Social accounts") {
                 HubField(fb, { fb = it }, "Facebook")
@@ -215,17 +264,15 @@ fun ShopProfileScreen(
                     place.copy(
                         name = name,
                         type = type,
-                        logoEmoji = logo,
-                        photos = photos.split(" ").map { it.trim() }.filter { it.isNotEmpty() },
+                        coverPhoto = cover,
+                        logoPhoto = logoPhoto,
                         description = description,
                         address = address,
                         neighborhood = neighborhood,
-                        // Only keep a pin when both numbers are valid coordinates; otherwise fall back to address search.
-                        latitude = lat.toDoubleOrNull()?.takeIf { it in -90.0..90.0 && lng.toDoubleOrNull() != null },
-                        longitude = lng.toDoubleOrNull()?.takeIf { it in -180.0..180.0 && lat.toDoubleOrNull() != null },
+                        latitude = lat,
+                        longitude = lng,
                         contactPhone = phone,
                         contactEmail = email,
-                        openingHours = OpeningHours(mon, tue, wed, thu, fri, sat, sun),
                         socials = SocialLinks(fb, ig, tiktok, web),
                         amenities = amenities.split(",").map { it.trim() }.filter { it.isNotEmpty() }
                     )
@@ -248,7 +295,7 @@ fun ShopStudyInfoScreen(
 ) {
     var wifi by rememberSaveable(place.id, place.wifi) { mutableStateOf(place.wifi) }
     var outlets by rememberSaveable(place.id, place.powerOutlets) { mutableStateOf(place.powerOutlets) }
-    var ac by rememberSaveable(place.id, place.airConditioning) { mutableStateOf(place.airConditioning) }
+    var ac by rememberSaveable(place.id, place.airConditioning) { mutableStateOf(place.airConditioning == true) }
     var seats by rememberSaveable(place.id, place.seatingCapacity) { mutableStateOf(place.seatingCapacity.toString()) }
     var noise by rememberSaveable(place.id, place.noiseLevel.name) { mutableStateOf(place.noiseLevel.name) }
     var reservations by rememberSaveable(place.id, place.reservationsAvailable) { mutableStateOf(place.reservationsAvailable) }
@@ -338,10 +385,10 @@ private fun TableEditor(drafts: MutableList<TableDraft>) {
             HubField(d.price, { drafts[i] = d.copy(price = it.filter { c -> c.isDigit() || c == '.' }.take(7)) }, "₱ / hour",
                 modifier = Modifier.weight(1.2f), keyboardType = KeyboardType.Decimal)
             if (drafts.size > 1) {
-                Text(
-                    "✕",
-                    color = DangerInk,
-                    fontSize = 18.sp,
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = "Remove table size",
+                    tint = DangerInk,
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { drafts.removeAt(i) }
@@ -387,17 +434,17 @@ fun ShopMenuScreen(
     var name by rememberSaveable { mutableStateOf("") }
     var desc by rememberSaveable { mutableStateOf("") }
     var price by rememberSaveable { mutableStateOf("") }
-    var emoji by rememberSaveable { mutableStateOf("🍽️") }
     var category by rememberSaveable { mutableStateOf("Drinks") }
+    var photo by rememberSaveable { mutableStateOf<String?>(null) }
 
     HubScaffold(title = "Menu & prices", snackbarHostState = snackbar, onBack = onBack) { padding ->
         ShopColumn(padding) {
-            if (items.isEmpty()) EmptyState("☕", "No products yet", "Add your first item below.")
+            if (items.isEmpty()) EmptyState(Icons.Rounded.RestaurantMenu, "No products yet", "Add your first item below.")
             items.forEach { item -> MenuRow(item, onSave, onDelete) }
             SectionCard("Add product") {
+                ProductPhoto(menuIcon(MenuItem("", "", name, "", 0.0, "", true, category)), photo) { photo = it }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HubField(emoji, { emoji = it }, "Emoji", modifier = Modifier.weight(1f))
-                    HubField(name, { name = it }, "Product name", modifier = Modifier.weight(3f))
+                    HubField(name, { name = it }, "Product name", modifier = Modifier.weight(1f))
                 }
                 HubField(desc, { desc = it }, "Description")
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -412,15 +459,33 @@ fun ShopMenuScreen(
                             name = name,
                             description = desc,
                             price = price.toDoubleOrNull() ?: 0.0,
-                            imageEmoji = emoji,
+                            imageEmoji = "",
                             available = true,
-                            category = category
+                            category = category,
+                            photo = photo
                         )
                     )
                     name = ""
                     desc = ""
                     price = ""
+                    photo = null
                 }
+            }
+        }
+    }
+}
+
+/** Product picture with upload/change/remove; shows an icon for the item until a photo is picked. */
+@Composable
+private fun ProductPhoto(icon: ImageVector, photo: String?, onChange: (String?) -> Unit) {
+    val pick = rememberPhotoPicker(maxSide = 800) { onChange(it) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Box(Modifier.clickable(onClick = pick)) { IconBadge(icon, 72, photo) }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Product photo", fontSize = 13.sp, color = MutedInk, fontWeight = FontWeight.SemiBold)
+            ActionRow {
+                SecondaryAction(if (photo == null) "Add photo" else "Change", onClick = pick)
+                if (photo != null) SecondaryAction("Remove", tone = Tone.Danger) { onChange(null) }
             }
         }
     }
@@ -431,15 +496,15 @@ private fun MenuRow(item: MenuItem, onSave: (MenuItem) -> Unit, onDelete: (Strin
     var name by rememberSaveable(item.id, item.name) { mutableStateOf(item.name) }
     var desc by rememberSaveable(item.id, item.description) { mutableStateOf(item.description) }
     var price by rememberSaveable(item.id, item.price) { mutableStateOf(item.price.toString()) }
-    var emoji by rememberSaveable(item.id, item.imageEmoji) { mutableStateOf(item.imageEmoji) }
     var available by rememberSaveable(item.id, item.available) { mutableStateOf(item.available) }
+    var photo by rememberSaveable(item.id, item.photo) { mutableStateOf(item.photo) }
     SectionCard(
-        "${item.imageEmoji}  ${item.name}",
+        item.name,
         trailing = { if (item.available) Pill("On menu", Tone.Success) else Pill("Hidden", Tone.Neutral) }
     ) {
+        ProductPhoto(menuIcon(item), photo) { photo = it }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            HubField(emoji, { emoji = it }, "Emoji", modifier = Modifier.weight(1f))
-            HubField(name, { name = it }, "Name", modifier = Modifier.weight(3f))
+            HubField(name, { name = it }, "Name", modifier = Modifier.weight(1f))
         }
         HubField(desc, { desc = it }, "Description")
         HubField(price, { price = it }, "Price (₱)", keyboardType = KeyboardType.Decimal)
@@ -451,8 +516,8 @@ private fun MenuRow(item: MenuItem, onSave: (MenuItem) -> Unit, onDelete: (Strin
                         name = name,
                         description = desc,
                         price = price.toDoubleOrNull() ?: item.price,
-                        imageEmoji = emoji,
-                        available = available
+                        available = available,
+                        photo = photo
                     )
                 )
             }
@@ -476,7 +541,7 @@ fun ShopPromotionsScreen(
 
     HubScaffold(title = "Promotions", snackbarHostState = snackbar, onBack = onBack) { padding ->
         ShopColumn(padding) {
-            if (promos.isEmpty()) EmptyState("🏷️", "No promotions yet", "Create a deal to attract students.")
+            if (promos.isEmpty()) EmptyState(Icons.Rounded.LocalOffer, "No promotions yet", "Create a deal to attract students.")
             promos.forEach { promo -> PromoRow(promo, onSave, onDelete) }
             SectionCard("New promotion") {
                 HubField(title, { title = it }, "Title")
@@ -552,38 +617,128 @@ fun ShopChangePasswordScreen(
 @Composable
 fun ShopReservationsScreen(
     reservations: List<Reservation>,
+    payments: List<Payment>,
     studentEmail: (studentId: String) -> String?,
     snackbar: SnackbarHostState,
     onBack: () -> Unit,
-    onStatus: (String, ReservationStatus) -> Unit
+    onStatus: (id: String, status: ReservationStatus, note: String) -> Unit,
+    onCollectBalance: (id: String) -> Unit
 ) {
-    val open = setOf(ReservationStatus.PENDING, ReservationStatus.ACCEPTED)
+    val pending = reservations.filter { it.status == ReservationStatus.PENDING }
+    val upcoming = reservations.filter { it.status == ReservationStatus.ACCEPTED }
+    val history = reservations.filter { it.isFinished }
+    val tabs = listOf("Pending (${pending.size})", "Upcoming (${upcoming.size})", "History")
+    var tab by rememberSaveable { mutableStateOf(if (pending.isEmpty() && upcoming.isNotEmpty()) 1 else 0) }
+    val shown = when (tab) {
+        0 -> pending
+        1 -> upcoming
+        else -> history
+    }.sortedWith(compareBy({ it.date }, { it.startHour }))
+
     HubScaffold(title = "Reservations", snackbarHostState = snackbar, onBack = onBack) { padding ->
         ShopColumn(padding) {
-            if (reservations.isEmpty()) EmptyState("🗓️", "No reservations yet", "Bookings from students will show up here.")
-            reservations.sortedBy { it.status != ReservationStatus.PENDING }.forEach { rsv ->
-                SectionCard(rsv.studentName, trailing = { ReservationPill(rsv.status) }) {
+            SegmentedToggle(tabs, tabs[tab]) { tab = tabs.indexOf(it) }
+            if (shown.isEmpty()) {
+                when (tab) {
+                    0 -> EmptyState(Icons.Rounded.TaskAlt, "All caught up", "New booking requests will appear here for approval.")
+                    1 -> EmptyState(Icons.Rounded.EventBusy, "No upcoming bookings", "Approved bookings show here until they're completed.")
+                    else -> EmptyState(Icons.Rounded.History, "No history yet", "Completed, rejected and cancelled bookings end up here.")
+                }
+            }
+            shown.forEach { rsv ->
+                val paid = payments.paidFor(rsv.id)
+                val balance = payments.balanceFor(rsv)
+                val state = payments.stateFor(rsv)
+                SectionCard(rsv.studentName) {
+                    BookingProgress(rsv, state)
                     // Names aren't unique, so show the email that identifies the student's account.
                     studentEmail(rsv.studentId)?.let { InfoRow("Email", it) }
                     InfoRow("Area", rsv.areaName)
-                    InfoRow("When", "${rsv.date} · ${rsv.timeSlot}")
-                    InfoRow("Party", "${rsv.partySize}")
-                    if (rsv.tableSeats > 0) InfoRow("Table", "${rsv.tableSeats}-seat ${if (rsv.tableSeats == 1) "desk" else "table"}")
-                    InfoRow("Price", peso(rsv.totalPrice))
+                    InfoRow("When", "${BookingDates.display(rsv.date)}\n${rsv.timeSlot}")
+                    InfoRow("Seat", (if (rsv.tableSeats > 0) "${rsv.tableSeats}-seat ${if (rsv.tableSeats == 1) "desk" else "table"} · " else "") + "party of ${rsv.partySize}")
                     if (rsv.notes.isNotBlank()) InfoRow("Notes", rsv.notes)
-                    if (rsv.status in open) {
-                        ActionRow {
-                            if (rsv.status == ReservationStatus.PENDING) {
-                                SecondaryAction("Accept", tone = Tone.Success) { onStatus(rsv.id, ReservationStatus.ACCEPTED) }
-                                SecondaryAction("Reject", tone = Tone.Danger) { onStatus(rsv.id, ReservationStatus.REJECTED) }
-                            } else {
-                                SecondaryAction("Mark completed") { onStatus(rsv.id, ReservationStatus.COMPLETED) }
-                                SecondaryAction("Cancel", tone = Tone.Neutral) { onStatus(rsv.id, ReservationStatus.CANCELLED) }
+                    PaymentSummary(rsv.billTotal, paid, balance, state)
+                    when (rsv.status) {
+                        ReservationStatus.PENDING -> {
+                            ActionRow {
+                                SecondaryAction("Approve", tone = Tone.Success) { onStatus(rsv.id, ReservationStatus.ACCEPTED, "") }
                             }
+                            ReasonAction(
+                                label = "Reject",
+                                title = "Reject this request?",
+                                detail = "The student is told why. Nothing has been paid yet.",
+                                reasons = listOf("Fully booked", "Closed that day", "Party too large"),
+                                confirmLabel = "Reject request"
+                            ) { reason -> onStatus(rsv.id, ReservationStatus.REJECTED, reason) }
                         }
+                        ReservationStatus.ACCEPTED -> {
+                            if (state == PaymentState.UNPAID) {
+                                Text("Waiting for the student to pay (in full or a downpayment).", fontSize = 13.sp, color = MutedInk)
+                            }
+                            ActionRow {
+                                if (balance > 0) SecondaryAction("Collect ${peso(balance)} cash") { onCollectBalance(rsv.id) }
+                                if (balance <= 0) SecondaryAction("Mark completed", tone = Tone.Success) { onStatus(rsv.id, ReservationStatus.COMPLETED, "") }
+                            }
+                            if (balance > 0) {
+                                Text("Collect the balance when the student arrives, then mark it completed.", fontSize = 12.sp, color = MutedInk)
+                            }
+                            ReasonAction(
+                                label = "Cancel booking",
+                                title = "Cancel this booking?",
+                                detail = if (paid > 0) "The student gets the full ${peso(paid)} back." else "Nothing has been paid, so there's nothing to refund.",
+                                reasons = listOf("Closed unexpectedly", "Area under maintenance", "Student no-show"),
+                                confirmLabel = "Cancel booking"
+                            ) { reason -> onStatus(rsv.id, ReservationStatus.CANCELLED, reason) }
+                        }
+                        else -> Unit
                     }
+                    payments.filter { it.reservationId == rsv.id }.forEach { PaymentReceipt(it) }
+                    ActivityLog(rsv.history)
                 }
             }
+        }
+    }
+}
+
+/** A danger button that opens a short form asking for a reason (quick picks or typed) before confirming. */
+@Composable
+private fun ReasonAction(
+    label: String,
+    title: String,
+    detail: String,
+    reasons: List<String>,
+    confirmLabel: String,
+    onConfirm: (String) -> Unit
+) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    var reason by rememberSaveable { mutableStateOf("") }
+    if (!open) {
+        SecondaryAction(label, modifier = Modifier.fillMaxWidth(), tone = Tone.Danger) { open = true }
+        return
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(DangerTint)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(title, fontWeight = FontWeight.Bold, color = DangerInk)
+        Text(detail, fontSize = 13.sp, color = Ink)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            reasons.forEach { r ->
+                Box(Modifier.clip(RoundedCornerShape(50)).clickable { reason = r }) { Pill(r, if (reason == r) Tone.Danger else Tone.Neutral) }
+            }
+        }
+        HubField(reason, { reason = it }, "Reason (shown to the student)")
+        ActionRow {
+            SecondaryAction(confirmLabel, tone = Tone.Danger) {
+                onConfirm(reason)
+                open = false
+                reason = ""
+            }
+            SecondaryAction("Keep", tone = Tone.Neutral) { open = false }
         }
     }
 }
@@ -598,17 +753,17 @@ fun ShopReviewsScreen(
     HubScaffold(title = "Reviews", snackbarHostState = snackbar, onBack = onBack) { padding ->
         ShopColumn(padding) {
             if (reviews.isEmpty()) {
-                EmptyState("⭐", "No feedback yet", "Student reviews will appear here.")
+                EmptyState(Icons.Rounded.StarBorder, "No feedback yet", "Student reviews will appear here.")
             } else {
                 val avg = reviews.map { it.rating }.average()
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StatTile(String.format("%.1f ★", avg), "Average rating", Modifier.weight(1f), Tone.Warning)
-                    StatTile("${reviews.size}", "Reviews", Modifier.weight(1f))
-                }
+                StatGrid(listOf(
+                    Stat(String.format("%.1f / 5", avg), "Average rating", Icons.Outlined.StarOutline),
+                    Stat("${reviews.size}", "Reviews", Icons.Outlined.RateReview)
+                ))
             }
             reviews.forEach { review ->
                 var reply by rememberSaveable(review.id, review.shopReply) { mutableStateOf(review.shopReply.orEmpty()) }
-                SectionCard(review.studentName, trailing = { Text("★".repeat(review.rating), color = WarningInk) }) {
+                SectionCard(review.studentName, trailing = { StarRow(review.rating) }) {
                     Text(review.comment, color = Ink, fontSize = 15.sp)
                     HubField(reply, { reply = it }, if (review.shopReply == null) "Write a reply" else "Edit your reply", singleLine = false)
                     ActionRow {

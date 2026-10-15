@@ -1,5 +1,16 @@
 package com.katuonta.app.ui.student
 
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.katuonta.app.ui.components.IconBadge
+import com.katuonta.app.ui.components.IconText
+import com.katuonta.app.ui.components.StarRow
+import com.katuonta.app.ui.components.icon
+import com.katuonta.app.ui.components.menuIcon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -62,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,7 +100,6 @@ import com.katuonta.app.data.seatsLeftAt
 import com.katuonta.app.data.tablesLeftFor
 import com.katuonta.app.ui.components.AmenityChips
 import com.katuonta.app.ui.components.BrandGradient
-import com.katuonta.app.ui.components.EmojiBadge
 import com.katuonta.app.ui.components.EmptyState
 import com.katuonta.app.ui.components.HubDivider
 import com.katuonta.app.ui.components.HubField
@@ -97,11 +108,24 @@ import com.katuonta.app.ui.components.InfoRow
 import com.katuonta.app.ui.components.Pill
 import com.katuonta.app.ui.components.PrimaryAction
 import com.katuonta.app.ui.components.ReservationPill
+import com.katuonta.app.ui.components.ActivityLog
+import com.katuonta.app.ui.components.BookingProgress
+import com.katuonta.app.ui.components.PaymentReceipt
+import com.katuonta.app.ui.components.PaymentSummary
+import com.katuonta.app.data.PaymentPolicy
+import com.katuonta.app.data.WeeklySchedule
+import com.katuonta.app.data.openStatus
+import com.katuonta.app.data.weekly
+import com.katuonta.app.data.PaymentState
+import com.katuonta.app.data.balanceFor
+import com.katuonta.app.data.paidFor
+import com.katuonta.app.data.stateFor
 import com.katuonta.app.ui.components.ScreenPadding
 import com.katuonta.app.ui.components.SecondaryAction
 import com.katuonta.app.ui.components.SectionCard
 import com.katuonta.app.ui.components.SegmentedToggle
 import com.katuonta.app.ui.components.Tone
+import com.katuonta.app.ui.components.LocalPhoto
 import com.katuonta.app.ui.theme.BlueMid
 import com.katuonta.app.ui.theme.BrandTint
 import com.katuonta.app.ui.theme.DangerInk
@@ -163,7 +187,12 @@ fun PlaceDetailScreen(
     LaunchedEffect(areaMax) { if (party > areaMax) party = areaMax }
     // Availability views only count tables big enough for this party.
     val selectedArea = chosenArea?.copy(tables = chosenArea.tables.filter { it.seats >= party })
-    val ready = selectedArea != null && date.isNotEmpty() && startHour >= 0
+    // Bookable hours come from the shop's schedule for that day; closed days have none.
+    val schedule = place.weekly
+    val startsOn: (String) -> IntRange = { d -> schedule.bookableStarts(d) }
+    val closeOn: (String) -> Int = { d -> schedule.hoursOn(d)?.closeHour ?: BookingHours.CLOSE }
+    val (openNow, openText) = place.openStatus()
+    val ready = selectedArea != null && date.isNotEmpty() && startHour >= 0 && startHour in startsOn(date)
 
     Box(Modifier.fillMaxSize()) {
         SoftStudioBackdrop()
@@ -188,13 +217,15 @@ fun PlaceDetailScreen(
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("📍", fontSize = 15.sp)
+                        Icon(Icons.Rounded.Place, contentDescription = null, tint = BlueMid, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(cityLine(place), color = MutedInk, fontSize = 15.sp)
-                        Text("  ·  Map ›", color = BlueMid, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        // The address shrinks (with "…") so "Map" always stays on one line.
+                        Text(cityLine(place), color = MutedInk, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Text("  ·  Map", color = BlueMid, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = BlueMid, modifier = Modifier.size(18.dp))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("★", color = WarningInk, fontSize = 16.sp)
+                        Icon(Icons.Rounded.Star, contentDescription = null, tint = Color(0xFFF2A516), modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         if (avg != null) {
                             Text(String.format("%.1f", avg), color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -222,27 +253,35 @@ fun PlaceDetailScreen(
                         }
                         DateField(
                             date = date,
-                            isFull = { d -> selectedArea != null && reservations.openHours(place.id, selectedArea, d) == 0 },
-                            onPick = { date = it }
+                            isFull = { d -> selectedArea != null && reservations.openHours(place.id, selectedArea, d, startsOn(d)) == 0 },
+                            onPick = { date = it; startHour = -1 }
                         )
                         if (selectedArea != null) {
                             AvailabilityStrip(
-                                daySeats = { d -> reservations.daySeats(place.id, selectedArea, d) },
+                                daySeats = { d -> reservations.daySeats(place.id, selectedArea, d, startsOn(d)) },
+                                isClosed = { d -> startsOn(d).isEmpty() },
                                 capacity = selectedArea.capacity,
                                 selected = date,
-                                onPick = { date = it }
+                                onPick = { date = it; startHour = -1 }
                             )
                         }
-                        if (selectedArea == null || date.isEmpty()) {
-                            Text("Pick a date to see available times.", fontSize = 13.sp, color = MutedInk)
-                        } else {
-                            HourPicker(
+                        when {
+                            selectedArea == null || date.isEmpty() ->
+                                Text("Pick a date to see available times.", fontSize = 13.sp, color = MutedInk)
+                            startsOn(date).isEmpty() ->
+                                Text(
+                                    schedule.closureOn(date)?.note?.takeIf { it.isNotBlank() }?.let { "Closed that day: $it" } ?: "Closed that day. Pick another date.",
+                                    fontSize = 13.sp,
+                                    color = DangerInk
+                                )
+                            else -> HourPicker(
+                                starts = startsOn(date),
                                 seatsLeftAt = { h -> reservations.seatsLeftAt(place.id, selectedArea, date, h) },
                                 start = startHour,
                                 hours = if (startHour >= 0) hours else 1,
                                 onPick = { h ->
                                     startHour = h
-                                    hours = hours.coerceAtMost(BookingHours.maxHoursFrom(h))
+                                    hours = hours.coerceAtMost(closeOn(date) - h)
                                 }
                             )
                         }
@@ -250,7 +289,8 @@ fun PlaceDetailScreen(
                 }
 
                 Text(place.description, color = Ink, fontSize = 15.sp, lineHeight = 22.sp)
-                AmenityChips(place.amenities)
+                // Wi-Fi, power and air-con have their own rows under Study information, so skip those chips.
+                AmenityChips(place.amenities.filterNot { a -> listOf("wi-fi", "wifi", "outlet", "socket", "air-con", "aircon", "air con", "air-conditioned").any { a.contains(it, true) } })
 
                 activePromos.forEach { promo ->
                     Column(
@@ -261,7 +301,7 @@ fun PlaceDetailScreen(
                             .padding(16.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("🏷️ ${promo.title}", color = WarningInk, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            IconText(Icons.Rounded.LocalOffer, promo.title, WarningInk, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             if (promo.studentDeal) Pill("Student deal", Tone.Brand)
                         }
                         Text(promo.details, color = Ink, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
@@ -271,10 +311,9 @@ fun PlaceDetailScreen(
                 SectionCard("Study information") {
                     InfoRow("Wi-Fi", if (place.wifi) "Available" else "Not available")
                     InfoRow("Power", place.powerOutlets)
-                    InfoRow("Air-con", if (place.airConditioning) "Yes" else "No")
-                    InfoRow("Seats", place.seatingCapacity.toString())
+                    InfoRow("Air-con", when (place.airConditioning) { true -> "Yes"; false -> "No"; null -> "Not listed yet" })
                     InfoRow("Noise", place.noiseLevel.name.lowercase().replaceFirstChar { it.uppercase() })
-                    InfoRow("Booking", if (place.reservationsAvailable) "Reservations open" else "Walk-in only")
+                    if (!place.reservationsAvailable) InfoRow("Booking", "Walk-in only")
                     InfoRow("Rules", place.studyRules)
                 }
 
@@ -304,14 +343,35 @@ fun PlaceDetailScreen(
                     }
                 }
 
+                if (place.services.isNotEmpty()) {
+                    SectionCard("Services") {
+                        place.services.sortedBy { !it.available }.forEachIndexed { i, s ->
+                            if (i > 0) HubDivider()
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconBadge(s.icon, 40, tint = if (s.available) BlueMid else MutedInk)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(s.name, fontWeight = FontWeight.SemiBold, color = if (s.available) Ink else MutedInk)
+                                    if (s.description.isNotBlank()) Text(s.description, fontSize = 13.sp, color = MutedInk)
+                                }
+                                if (s.available) Text(s.priceLabel, fontWeight = FontWeight.Bold, color = BlueMid, fontSize = 14.sp)
+                                else Pill("Unavailable", Tone.Neutral)
+                            }
+                        }
+                    }
+                }
+
                 SectionCard("Hours & contact") {
-                    val h = place.openingHours
-                    listOf("Mon" to h.monday, "Tue" to h.tuesday, "Wed" to h.wednesday, "Thu" to h.thursday,
-                        "Fri" to h.friday, "Sat" to h.saturday, "Sun" to h.sunday).forEach { (day, open) -> InfoRow(day, open) }
+                    Text(openText, fontSize = 14.sp, color = if (openNow) SuccessInk else MutedInk, fontWeight = FontWeight.SemiBold)
+                    schedule.grouped().forEach { (days, hours) -> InfoRow(days, hours) }
+                    val soon = schedule.closures.filter { !BookingDates.isPast(it.date) }.take(3)
+                    soon.forEach { c ->
+                        IconText(Icons.Rounded.EventBusy, "Closed ${BookingDates.display(c.date)}" + if (c.note.isNotBlank()) " · ${c.note}" else "", DangerInk, fontWeight = FontWeight.Medium)
+                    }
                     HubDivider()
                     InfoRow("Address", place.address)
                     if (place.contactPhone.isNotBlank()) InfoRow("Phone", place.contactPhone)
-                    InfoRow("Email", place.contactEmail)
+                    if (place.contactEmail.isNotBlank()) InfoRow("Email", place.contactEmail)
                     val social = listOf(place.socials.instagram, place.socials.facebook, place.socials.tiktok, place.socials.website)
                         .filter { it.isNotBlank() }
                     if (social.isNotEmpty()) InfoRow("Social", social.joinToString("\n"))
@@ -322,7 +382,7 @@ fun PlaceDetailScreen(
                     menu.forEachIndexed { i, item ->
                         if (i > 0) HubDivider()
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            EmojiBadge(item.imageEmoji, 40)
+                            IconBadge(menuIcon(item), if (item.photo != null) 64 else 40, item.photo)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(item.name, fontWeight = FontWeight.SemiBold, color = Ink)
@@ -339,14 +399,14 @@ fun PlaceDetailScreen(
 
                 SectionCard(
                     "Ratings & reviews",
-                    trailing = { avg?.let { Pill(String.format("%.1f ★ · %d", it, reviews.size), Tone.Warning) } }
+                    trailing = { avg?.let { Pill(String.format("%.1f · %d review%s", it, reviews.size, if (reviews.size == 1) "" else "s"), Tone.Warning) } }
                 ) {
                     if (reviews.isEmpty()) Text("No reviews yet — be the first.", color = MutedInk)
                     reviews.forEach { review ->
                         Column(Modifier.padding(bottom = 6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(review.studentName, fontWeight = FontWeight.SemiBold, color = Ink, modifier = Modifier.weight(1f))
-                                Text("★".repeat(review.rating), color = WarningInk, fontSize = 13.sp)
+                                StarRow(review.rating, 15)
                             }
                             Text(review.comment, color = Ink, fontSize = 14.sp)
                             review.shopReply?.let {
@@ -376,7 +436,7 @@ fun PlaceDetailScreen(
                     tone = Tone.Danger
                 ) { onReport("Inappropriate listing or review") }
                 // Room so the last card isn't hidden behind the Book Now bar.
-                Spacer(Modifier.height(if (place.reservationsAvailable) 110.dp else 24.dp))
+                Spacer(Modifier.navigationBarsPadding().height(if (place.reservationsAvailable) 150.dp else 24.dp))
             }
         }
 
@@ -416,7 +476,7 @@ fun PlaceDetailScreen(
                 Text("How long", fontSize = 13.sp, color = MutedInk, fontWeight = FontWeight.SemiBold)
                 CountStepper(
                     value = hours,
-                    max = BookingHours.maxHoursFrom(startHour),
+                    max = closeOn(date) - startHour,
                     label = "$hours hour${if (hours == 1) "" else "s"}",
                     caption = "${BookingHours.hourLabel(startHour)} until ${BookingHours.hourLabel(startHour + hours)}",
                     onChange = { hours = it }
@@ -463,8 +523,8 @@ private fun cityLine(place: StudyPlace): String {
 }
 
 /**
- * Photo header from the mockup. Places don't have real photos yet, so it shows the place's photo
- * emoji on the brand gradient, with round back and favourite buttons on top.
+ * Photo header from the mockup: the shop's uploaded cover photo, or a large icon for the kind of place on the
+ * brand gradient when it has none, with round back and favourite buttons on top.
  */
 @Composable
 private fun HubHeader(place: StudyPlace, isFavorite: Boolean, onBack: () -> Unit, onToggleFavorite: () -> Unit) {
@@ -475,26 +535,18 @@ private fun HubHeader(place: StudyPlace, isFavorite: Boolean, onBack: () -> Unit
             .clip(RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp))
             .background(BrandGradient)
     ) {
-        Text(
-            place.photos.firstOrNull() ?: place.logoEmoji,
-            fontSize = 96.sp,
-            modifier = Modifier.align(Alignment.Center)
-        )
-        Row(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            (listOf(place.logoEmoji) + place.photos.drop(1)).take(4).forEach {
-                Text(
-                    it,
-                    fontSize = 22.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.22f))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                )
+        if (place.coverPhoto != null) {
+            LocalPhoto(place.coverPhoto, "${place.name} cover photo", Modifier.fillMaxSize())
+        } else {
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .size(128.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(place.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(72.dp))
             }
         }
         Row(
@@ -504,10 +556,10 @@ private fun HubHeader(place: StudyPlace, isFavorite: Boolean, onBack: () -> Unit
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            RoundIconButton("←", "Back", onBack)
+            RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
             Spacer(Modifier.weight(1f))
             RoundIconButton(
-                if (isFavorite) "♥" else "♡",
+                if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 if (isFavorite) "Remove from favourites" else "Save to favourites",
                 onToggleFavorite,
                 tint = if (isFavorite) DangerInk else BlueMid
@@ -517,7 +569,7 @@ private fun HubHeader(place: StudyPlace, isFavorite: Boolean, onBack: () -> Unit
 }
 
 @Composable
-private fun RoundIconButton(symbol: String, description: String, onClick: () -> Unit, tint: Color = Ink) {
+private fun RoundIconButton(icon: ImageVector, description: String, onClick: () -> Unit, tint: Color = Ink) {
     Box(
         Modifier
             .size(44.dp)
@@ -527,7 +579,7 @@ private fun RoundIconButton(symbol: String, description: String, onClick: () -> 
             .clickable(onClickLabel = description, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(symbol, fontSize = 22.sp, color = tint, fontWeight = FontWeight.Bold)
+        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(24.dp))
     }
 }
 
@@ -586,13 +638,13 @@ private fun openInMaps(context: Context, place: StudyPlace) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HourPicker(seatsLeftAt: (Int) -> Int, start: Int, hours: Int, onPick: (Int) -> Unit) {
+private fun HourPicker(starts: IntRange, seatsLeftAt: (Int) -> Int, start: Int, hours: Int, onPick: (Int) -> Unit) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         maxItemsInEachRow = 3
     ) {
-        BookingHours.starts.forEach { h ->
+        starts.forEach { h ->
             val booked = seatsLeftAt(h) == 0
             val isStart = h == start
             val inStay = start >= 0 && h > start && h < start + hours
@@ -795,6 +847,7 @@ private fun StepButton(symbol: String, enabled: Boolean, onClick: () -> Unit) {
 @Composable
 private fun AvailabilityStrip(
     daySeats: (String) -> DaySeats,
+    isClosed: (String) -> Boolean,
     capacity: Int,
     selected: String,
     onPick: (String) -> Unit
@@ -809,6 +862,7 @@ private fun AvailabilityStrip(
             val millis = today + offset * dayMillis
             val day = BookingDates.format(millis)
             val seats = daySeats(day)
+            val closed = isClosed(day)
             val full = seats.most == 0
             val isSelected = day == selected
             val tone = when {
@@ -836,7 +890,11 @@ private fun AvailabilityStrip(
                 Text(BookingDates.weekday(day), fontSize = 12.sp, color = if (isSelected) Color.White else MutedInk)
                 Text(BookingDates.dayOfMonth(day), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = ink)
                 Text(
-                    if (full) "Full" else "${seats.most} seat${if (seats.most == 1) "" else "s"}",
+                    when {
+                        closed -> "Closed"
+                        full -> "Full"
+                        else -> "${seats.most} seat${if (seats.most == 1) "" else "s"}"
+                    },
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (isSelected) Color.White else tone.ink
@@ -857,7 +915,7 @@ private fun DateField(date: String, isFull: (String) -> Boolean, onPick: (String
             onValueChange = {},
             label = { Text("Date") },
             placeholder = { Text("Tap to pick a date") },
-            trailingIcon = { Text("📅", fontSize = 18.sp) },
+            trailingIcon = { Icon(Icons.Rounded.CalendarMonth, contentDescription = null, tint = BlueMid) },
             enabled = false,
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
@@ -903,11 +961,12 @@ private fun DateField(date: String, isFull: (String) -> Boolean, onPick: (String
 private fun StarPicker(rating: Int, onPick: (Int) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         (1..5).forEach { star ->
-            Text(
-                if (star <= rating) "★" else "☆",
-                fontSize = 30.sp,
-                color = if (star <= rating) WarningInk else MutedInk.copy(alpha = 0.5f),
+            Icon(
+                if (star <= rating) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                contentDescription = "$star star${if (star == 1) "" else "s"}",
+                tint = if (star <= rating) Color(0xFFF2A516) else MutedInk.copy(alpha = 0.5f),
                 modifier = Modifier
+                    .size(36.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { onPick(star) }
                     .padding(2.dp)
@@ -937,7 +996,7 @@ fun StudentReservationsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (reservations.isEmpty()) {
-                item { EmptyState("🗓️", "No reservations yet", "Book a study space from any place page.") }
+                item { EmptyState(Icons.Rounded.EventBusy, "No reservations yet", "Book a study space from any place page.") }
             }
             if (finished.isNotEmpty()) {
                 item(key = "clear") {
@@ -951,27 +1010,33 @@ fun StudentReservationsScreen(
             }
             items(ordered, key = { it.id }) { rsv ->
                 val place = places.find { it.id == rsv.studyPlaceId }
-                val payment = payments.find { it.reservationId == rsv.id }
+                val mine = payments.filter { it.reservationId == rsv.id }
+                val paid = payments.paidFor(rsv.id)
+                val balance = payments.balanceFor(rsv)
+                val state = payments.stateFor(rsv)
                 val msUntilStart = (BookingDates.startMillis(rsv.date, rsv.startHour) ?: 0L) - System.currentTimeMillis()
                 val cancellable = (rsv.status == ReservationStatus.PENDING || rsv.status == ReservationStatus.ACCEPTED) && msUntilStart > 0
-                SectionCard(place?.name ?: rsv.studyPlaceId, trailing = { ReservationPill(rsv.status) }) {
+                SectionCard(place?.name ?: rsv.studyPlaceId) {
+                    BookingProgress(rsv, state)
                     InfoRow("Area", rsv.areaName)
                     InfoRow("When", "${BookingDates.display(rsv.date)}\n${rsv.timeSlot}")
-                    InfoRow("Party", "${rsv.partySize}")
-                    if (rsv.tableSeats > 0) InfoRow("Table", "${rsv.tableSeats}-seat ${if (rsv.tableSeats == 1) "desk" else "table"}")
-                    InfoRow("Price", peso(rsv.totalPrice))
+                    InfoRow("Seat", (if (rsv.tableSeats > 0) "${rsv.tableSeats}-seat ${if (rsv.tableSeats == 1) "desk" else "table"} · " else "") + "party of ${rsv.partySize}")
                     if (rsv.notes.isNotBlank()) InfoRow("Notes", rsv.notes)
+                    PaymentSummary(rsv.billTotal, paid, balance, state)
                     when {
-                        payment != null -> Receipt(payment)
-                        rsv.status == ReservationStatus.ACCEPTED && rsv.totalPrice <= 0.0 ->
-                            Text("Free booking — no payment needed.", fontSize = 13.sp, color = MutedInk)
-                        rsv.status == ReservationStatus.ACCEPTED ->
-                            PrimaryAction("Pay ${peso(rsv.totalPrice)}") { onOpenPayment(rsv.id) }
                         rsv.status == ReservationStatus.PENDING ->
-                            Text("Waiting for the shop to accept. You can pay once it's accepted.", fontSize = 13.sp, color = MutedInk)
+                            Text("The shop is reviewing your request. You can pay once it's approved.", fontSize = 13.sp, color = MutedInk)
+                        rsv.status == ReservationStatus.ACCEPTED && state == PaymentState.UNPAID ->
+                            PrimaryAction("Pay now") { onOpenPayment(rsv.id) }
+                        rsv.status == ReservationStatus.ACCEPTED && state == PaymentState.PARTIAL -> {
+                            PrimaryAction("Pay remaining balance · ${peso(balance)}") { onOpenPayment(rsv.id) }
+                            Text("Or pay the balance in cash at the counter when you arrive.", fontSize = 12.sp, color = MutedInk)
+                        }
                     }
+                    mine.forEach { PaymentReceipt(it) }
+                    ActivityLog(rsv.history)
                     if (cancellable) {
-                        CancelBooking(paid = payment?.takeIf { it.status == "SUCCESS" }?.amount, msUntilStart = msUntilStart) { onCancel(rsv.id) }
+                        CancelBooking(paid = paid.takeIf { it > 0 }, msUntilStart = msUntilStart) { onCancel(rsv.id) }
                     }
                     if (rsv.isFinished) {
                         ConfirmAction(
@@ -1049,39 +1114,6 @@ private fun CancelBooking(paid: Double?, msUntilStart: Long, onConfirm: () -> Un
                 onConfirm()
             }
             SecondaryAction("Keep booking", tone = Tone.Neutral) { confirming = false }
-        }
-    }
-}
-
-@Composable
-private fun Receipt(payment: Payment) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(BrandTint)
-            .padding(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("E-receipt", fontWeight = FontWeight.Bold, color = BlueMid, modifier = Modifier.weight(1f))
-            when (payment.status) {
-                "REFUNDED" -> Pill("Refunded", Tone.Neutral)
-                "PARTIALLY_REFUNDED" -> Pill("Partly refunded", Tone.Warning)
-                else -> Pill("Paid", Tone.Success)
-            }
-        }
-        Text(peso(payment.amount), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ink)
-        Text("via ${payment.paymentMethod}", fontSize = 13.sp, color = MutedInk)
-        Text("Ref ${payment.transactionRef} · ${payment.paidAt}", fontSize = 12.sp, color = MutedInk)
-        if (payment.refundAmount > 0) {
-            Text(
-                "Refunded ${peso(payment.refundAmount)} on ${payment.refundedAt}",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = SuccessInk,
-                modifier = Modifier.padding(top = 4.dp)
-            )
         }
     }
 }

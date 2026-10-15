@@ -12,10 +12,10 @@ import java.util.Calendar
 class CancellationTest {
     private val hour = 3_600_000L
     private var clock = System.currentTimeMillis()
-    private val repo = StudyHubRepository(now = { clock })
+    private val repo = StudyHubRepository(now = { clock }, initial = TestSeed.state())
     private val student = repo.userById("user_student")!!
     private val shopAdmin = repo.userById("user_coffee_a")!!
-    private val placeId = StudyHubRepository.PLACE_COFFEE_A
+    private val placeId = TestSeed.PLACE_COFFEE_A
     private val groupTables = repo.placeById(placeId)!!.studyAreas.first { it.name == "Group tables" }
     private val four = groupTables.tables.first { it.seats == 4 }
 

@@ -11,7 +11,12 @@ import com.katuonta.app.data.ReservationStatus
 import com.katuonta.app.data.UserAccount
 import com.katuonta.app.ui.auth.LoginScreen
 import com.katuonta.app.ui.auth.RegisterScreen
+import com.katuonta.app.ui.reports.ReportsScreen
 import com.katuonta.app.ui.shop.ShopChangePasswordScreen
+import com.katuonta.app.ui.shop.BillingActions
+import com.katuonta.app.ui.shop.ShopBillingScreen
+import com.katuonta.app.ui.shop.ShopScheduleScreen
+import com.katuonta.app.ui.shop.ShopServicesScreen
 import com.katuonta.app.ui.shop.ShopDashboardScreen
 import com.katuonta.app.ui.shop.ShopMenuScreen
 import com.katuonta.app.ui.shop.ShopProfileScreen
@@ -85,6 +90,7 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
             onBack = { viewModel.back() },
             onStudent = viewModel::registerStudent,
             onShop = viewModel::registerShop,
+            takenEmails = hub.users.map { it.email },
             initialAsShop = current.asShop
         )
 
@@ -92,8 +98,10 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
             DiscoverScreen(
                 user = user,
                 hub = hub,
+                favoriteIds = hub.favorites[user.id].orEmpty(),
                 snackbar = snackbar,
                 onOpenPlace = { viewModel.goTo(Screen.PlaceDetail(it)) },
+                onToggleFavorite = viewModel::toggleFavorite,
                 onMyReservations = { viewModel.goTo(Screen.StudentReservations) },
                 onAccount = { viewModel.goTo(Screen.Login()) },
                 onLogout = viewModel::logout
@@ -150,10 +158,10 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
                 PaymentScreen(
                     reservation = rsv,
                     placeName = hub.places.find { it.id == rsv.studyPlaceId }?.name ?: rsv.studyPlaceId,
-                    payment = hub.payments.find { it.reservationId == rsv.id },
+                    payments = hub.payments.filter { it.reservationId == rsv.id },
                     snackbar = snackbar,
                     onBack = { viewModel.back() },
-                    onPay = { method -> viewModel.payReservation(rsv.id, rsv.totalPrice, method) },
+                    onPay = { amount, method -> viewModel.payReservation(rsv.id, amount, method) },
                     onViewBooking = { viewModel.back() }
                 )
             }
@@ -175,6 +183,11 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
                 onPromos = { viewModel.goTo(Screen.ShopPromotions) },
                 onReservations = { viewModel.goTo(Screen.ShopReservations) },
                 onReviews = { viewModel.goTo(Screen.ShopReviews) },
+                onReports = { viewModel.goTo(Screen.ShopReports) },
+                onServices = { viewModel.goTo(Screen.ShopServices) },
+                onSchedule = { viewModel.goTo(Screen.ShopSchedule) },
+                onBilling = { viewModel.goTo(Screen.ShopBilling) },
+                onResubmit = { permit, photo -> boundPlace?.let { viewModel.resubmitRegistration(it.id, permit, photo) } },
                 onChangePassword = { viewModel.goTo(Screen.ShopChangePassword) }
             )
         }
@@ -224,11 +237,14 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
 
         Screen.ShopReservations -> WithBoundPlace { place ->
             ShopReservationsScreen(
-                reservations = hub.reservations.filter { it.studyPlaceId == place.id },
+                // Walk-ins are handled in Billing.
+                reservations = hub.reservations.filter { it.studyPlaceId == place.id && !it.walkIn },
+                payments = hub.payments,
                 studentEmail = { id -> hub.users.find { it.id == id }?.email },
                 snackbar = snackbar,
                 onBack = { viewModel.back() },
-                onStatus = viewModel::setReservationStatus
+                onStatus = viewModel::setReservationStatus,
+                onCollectBalance = viewModel::recordCounterPayment
             )
         }
 
@@ -238,6 +254,69 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
                 snackbar = snackbar,
                 onBack = { viewModel.back() },
                 onReply = viewModel::replyToReview
+            )
+        }
+
+        Screen.ShopBilling -> WithBoundPlace { place ->
+            ShopBillingScreen(
+                place = place,
+                reservations = hub.reservations.filter { it.studyPlaceId == place.id },
+                payments = hub.payments,
+                menu = hub.menu.filter { it.studyPlaceId == place.id },
+                snackbar = snackbar,
+                onBack = { viewModel.back() },
+                actions = BillingActions(
+                    onWalkIn = { name, party, area, table, hours -> viewModel.checkInWalkIn(place.id, name, party, area, table, hours) },
+                    onCheckIn = viewModel::checkIn,
+                    onExtend = viewModel::extendStay,
+                    onAddItem = viewModel::addBillItem,
+                    onRemoveItem = viewModel::removeBillItem,
+                    onSettle = viewModel::settleAndCheckOut
+                )
+            )
+        }
+
+        Screen.ShopServices -> WithBoundPlace { place ->
+            ShopServicesScreen(
+                place = place,
+                snackbar = snackbar,
+                onBack = { viewModel.back() },
+                onSave = { viewModel.saveService(place.id, it) },
+                onDelete = { viewModel.deleteService(place.id, it) }
+            )
+        }
+
+        Screen.ShopSchedule -> WithBoundPlace { place ->
+            ShopScheduleScreen(
+                place = place,
+                snackbar = snackbar,
+                onBack = { viewModel.back() },
+                onSave = { viewModel.saveSchedule(place.id, it) }
+            )
+        }
+
+        Screen.ShopReports -> WithBoundPlace { place ->
+            ReportsScreen(
+                hub = hub,
+                places = listOf(place),
+                showPlacePicker = false,
+                snackbar = snackbar,
+                onBack = { viewModel.back() }
+            )
+        }
+
+        Screen.SuperBusinessReports -> SignedIn { admin ->
+            // Platform-wide figures are for Super Admins only.
+            if (admin.role != com.katuonta.app.data.UserRole.SUPER_ADMIN) {
+                LaunchedEffect(Unit) { viewModel.resetToHome() }
+                return@SignedIn
+            }
+            ReportsScreen(
+                hub = hub,
+                places = hub.places.filter { it.status != PlaceStatus.PENDING },
+                showPlacePicker = true,
+                snackbar = snackbar,
+                onBack = { viewModel.back() }
             )
         }
 
@@ -258,21 +337,25 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
                 snackbar = snackbar,
                 onLogout = viewModel::logout,
                 onPlaces = { viewModel.goTo(Screen.SuperPlaces) },
-                onAccounts = { viewModel.goTo(Screen.SuperAccounts) },
+                onStudents = { viewModel.goTo(Screen.SuperAccounts(shops = false)) },
+                onShops = { viewModel.goTo(Screen.SuperAccounts(shops = true)) },
+                onBusinessReports = { viewModel.goTo(Screen.SuperBusinessReports) },
                 onReports = { viewModel.goTo(Screen.SuperReports) }
             )
         }
 
         Screen.SuperPlaces -> SuperPlacesScreen(
             places = hub.places,
+            users = hub.users,
             snackbar = snackbar,
             onBack = { viewModel.back() },
             onStatus = viewModel::setPlaceStatus,
             onRemove = viewModel::removePlace
         )
 
-        Screen.SuperAccounts -> SuperAccountsScreen(
+        is Screen.SuperAccounts -> SuperAccountsScreen(
             hub = hub,
+            shops = current.shops,
             snackbar = snackbar,
             onBack = { viewModel.back() },
             onEnabled = viewModel::setUserEnabled,

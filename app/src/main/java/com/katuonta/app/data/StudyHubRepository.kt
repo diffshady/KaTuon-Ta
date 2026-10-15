@@ -13,9 +13,13 @@ import java.util.UUID
  * Every shop mutation is scoped to the actor's [UserAccount.studyPlaceId].
  * Student screens collect the same [StateFlow], so shop edits appear immediately.
  */
-class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis) {
+class StudyHubRepository(
+    private val now: () -> Long = System::currentTimeMillis,
+    /** Previously saved data; a fresh demo seed is used when null. */
+    initial: StudyHubState? = null
+) {
 
-    private val _state = MutableStateFlow(seed())
+    private val _state = MutableStateFlow(initial ?: demoSeed())
     val state: StateFlow<StudyHubState> = _state.asStateFlow()
 
     fun login(email: String, password: String): Result<UserAccount> {
@@ -65,32 +69,36 @@ class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis
         return Result.success(user)
     }
 
-    fun registerStudyPlace(
-        ownerName: String,
-        email: String,
-        password: String,
-        placeName: String,
-        type: String,
-        address: String
-    ): Result<UserAccount> {
-        if (ownerName.isBlank() || email.isBlank() || password.length < 6 || placeName.isBlank()) {
-            return Result.failure(IllegalArgumentException("Fill in owner name, place name, email, and a password of at least 6 characters."))
-        }
-        checkNewName(ownerName)?.let { return Result.failure(IllegalArgumentException(it)) }
-        checkNewEmail(email)?.let { return Result.failure(IllegalArgumentException(it)) }
-        placeNameTaken(placeName)?.let { return Result.failure(IllegalArgumentException(it)) }
+    /**
+     * A study hub owner applies to list their place. Everything is checked here (the form checks too); the place
+     * starts PENDING and only goes live once a Super Admin approves it. Returns the owner's Shop Admin account.
+     */
+    fun registerStudyPlace(application: OwnerApplication): Result<UserAccount> {
+        application.problems(_state.value.users.map { it.email }).firstOrNull()?.let { return Result.failure(IllegalArgumentException(it.second)) }
+        checkNewName(application.ownerName)?.let { return Result.failure(IllegalArgumentException(it)) }
+        placeNameTaken(application.placeName)?.let { return Result.failure(IllegalArgumentException(it)) }
+        val email = EmailRules.normalize(application.email)
         val placeId = newId("place")
         val place = StudyPlace(
             id = placeId,
-            name = placeName.trim().replace(Regex("\\s+"), " "),
-            type = type.ifBlank { "Study Place" },
+            name = application.placeName.trim().replace(Regex("\\s+"), " "),
+            type = application.type.trim().ifBlank { "Study Place" },
             logoEmoji = "📍",
             photos = listOf("🪑", "📚", "☕"),
-            description = "New study place pending Super Admin approval.",
-            address = address.ifBlank { "Address to be updated" },
-            contactPhone = "",
-            contactEmail = EmailRules.normalize(email),
+            description = "Welcome to ${application.placeName.trim()}! More details coming soon.",
+            address = application.address.trim(),
+            contactPhone = application.mobile,
+            contactEmail = email,
             openingHours = OpeningHours(),
+            schedule = WeeklySchedule(),
+            registration = Registration(
+                ownerName = cleanName(application.ownerName),
+                ownerEmail = email,
+                ownerMobile = application.mobile,
+                permitNumber = application.permitNumber.trim().uppercase(),
+                permitPhoto = application.permitPhoto,
+                submittedAt = BookingDates.stamp(now())
+            ),
             socials = SocialLinks(),
             amenities = listOf("Wi-Fi"),
             wifi = true,
@@ -104,13 +112,15 @@ class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis
                 StudyArea(newId("area"), "Main hall", "Shared tables", listOf(TableType(newId("table"), 4, 5, 0.0)))
             ),
             status = PlaceStatus.PENDING,
-            neighborhood = "To be confirmed"
+            neighborhood = application.neighborhood.trim().ifBlank { "To be confirmed" },
+            latitude = application.latitude,
+            longitude = application.longitude
         )
         val admin = UserAccount(
             id = newId("user"),
-            name = cleanName(ownerName),
-            email = EmailRules.normalize(email),
-            password = password,
+            name = cleanName(application.ownerName),
+            email = email,
+            password = application.password,
             role = UserRole.SHOP_ADMIN,
             studyPlaceId = placeId
         )
@@ -149,7 +159,13 @@ class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis
         AccessControl.requireShopScope(actor, updated.id)
         require(updated.name.isNotBlank()) { "Give your study place a name." }
         placeNameTaken(updated.name, exceptId = updated.id)?.let { throw IllegalArgumentException(it) }
-        val cleaned = updated.copy(name = updated.name.trim().replace(Regex("\\s+"), " "))
+        val existing = placeById(updated.id) ?: throw IllegalArgumentException("Study place not found.")
+        // Approval status and the registration record belong to the Super Admin's review, not the shop.
+        val cleaned = updated.copy(
+            name = updated.name.trim().replace(Regex("\\s+"), " "),
+            status = existing.status,
+            registration = existing.registration
+        )
         _state.update { current ->
             current.copy(places = current.places.map { if (it.id == updated.id) cleaned else it })
         }
@@ -249,22 +265,218 @@ class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis
         }
     }
 
-    fun updateReservationStatus(actor: UserAccount, reservationId: String, status: ReservationStatus) {
+    /**
+     * Shop moves a booking along: pending → approved/rejected, approved → completed/cancelled.
+     * Rejecting or cancelling refunds everything (never the student's fault) and records [note] as the reason.
+     * Completing needs the booking fully paid.
+     */
+    fun updateReservationStatus(actor: UserAccount, reservationId: String, status: ReservationStatus, note: String = "") {
         val reservation = _state.value.reservations.find { it.id == reservationId }
             ?: throw IllegalArgumentException("Reservation not found.")
         AccessControl.requireShopScope(actor, reservation.studyPlaceId)
-        _state.update { current ->
-            current.copy(
-                reservations = current.reservations.map {
-                    if (it.id == reservationId) it.copy(status = status) else it
-                }
+        val allowed = when (reservation.status) {
+            ReservationStatus.PENDING -> setOf(ReservationStatus.ACCEPTED, ReservationStatus.REJECTED)
+            ReservationStatus.ACCEPTED -> setOf(ReservationStatus.COMPLETED, ReservationStatus.CANCELLED)
+            else -> emptySet()
+        }
+        if (status !in allowed) {
+            throw IllegalArgumentException("This booking is already ${reservation.status.name.lowercase()}.")
+        }
+        val balance = _state.value.payments.balanceFor(reservation)
+        if (status == ReservationStatus.COMPLETED && balance > 0.0) {
+            throw IllegalArgumentException("Collect the ${peso(balance)} balance before completing this booking.")
+        }
+        val reason = note.trim()
+        val refunded = if (status == ReservationStatus.CANCELLED || status == ReservationStatus.REJECTED) {
+            refund(reservationId) { paid -> paid }
+        } else 0.0
+        val event = when (status) {
+            ReservationStatus.ACCEPTED -> "Approved by the shop"
+            ReservationStatus.REJECTED -> "Rejected by the shop" + reason.ifNotBlank { ": $it" }
+            ReservationStatus.CANCELLED -> "Cancelled by the shop" + reason.ifNotBlank { ": $it" }
+            ReservationStatus.COMPLETED -> "Marked completed"
+            ReservationStatus.PENDING -> "Back to pending"
+        } + if (refunded > 0) " · ${peso(refunded)} refunded" else ""
+        updateReservation(reservationId, event) { it.copy(status = status, statusNote = if (reason.isNotBlank()) reason else it.statusNote) }
+    }
+
+    /** Shop records the remaining balance as paid in cash at the counter (after a downpayment, or nothing paid). */
+    fun recordCounterPayment(actor: UserAccount, reservationId: String): Result<Payment> =
+        collectPayment(actor, reservationId, COUNTER_CASH)
+
+    /**
+     * Shop takes the whole remaining balance at the counter in cash, GCash or Maya — for walk-ins at checkout,
+     * or a reservation's balance and anything added to its bill.
+     */
+    fun collectPayment(actor: UserAccount, reservationId: String, method: String): Result<Payment> {
+        val reservation = _state.value.reservations.find { it.id == reservationId }
+            ?: return Result.failure(IllegalArgumentException("Reservation not found."))
+        AccessControl.requireShopScope(actor, reservation.studyPlaceId)
+        if (reservation.status != ReservationStatus.ACCEPTED) {
+            return Result.failure(IllegalArgumentException("Only approved bookings take payments."))
+        }
+        if (method !in COUNTER_METHODS) return Result.failure(IllegalArgumentException("Choose cash, GCash or Maya."))
+        val payments = _state.value.payments
+        val balance = payments.balanceFor(reservation)
+        if (balance <= 0.0) return Result.failure(IllegalArgumentException("This booking is already fully paid."))
+        val payment = Payment(
+            id = newId("pay"),
+            reservationId = reservationId,
+            amount = balance,
+            paymentMethod = if (method == COUNTER_CASH) "Cash at the counter" else "$method at the counter",
+            status = "SUCCESS",
+            transactionRef = "${if (method == COUNTER_CASH) "CASH" else "POS"}-${now()}",
+            paidAt = BookingDates.stamp(now()),
+            kind = if (payments.paidFor(reservationId) > 0.0) PaymentKind.BALANCE else PaymentKind.FULL
+        )
+        _state.update { it.copy(payments = it.payments + payment) }
+        updateReservation(reservationId, "${PaymentKind.label(payment.kind)} of ${peso(balance)} paid by ${if (method == COUNTER_CASH) "cash" else method} at the counter") { it }
+        return Result.success(payment)
+    }
+
+    /** Today's date and the current hour by this repository's clock. */
+    private fun todayAndHour(): Pair<String, Int> {
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = now() }
+        return BookingDates.format(BookingDates.todayUtcMillis(cal)) to cal.get(java.util.Calendar.HOUR_OF_DAY)
+    }
+
+    /**
+     * A customer without a booking sits down now. Holds a free table from the current hour for [hours]
+     * (so online bookings can't take it) and opens their bill.
+     */
+    fun checkInWalkIn(
+        actor: UserAccount,
+        placeId: String,
+        customerName: String,
+        partySize: Int,
+        areaName: String,
+        tableTypeId: String,
+        hours: Int
+    ): Result<Reservation> {
+        AccessControl.requireShopScope(actor, placeId)
+        val place = placeById(placeId) ?: return Result.failure(IllegalArgumentException("Study place not found."))
+        val area = place.studyAreas.find { it.name == areaName } ?: return Result.failure(IllegalArgumentException("Pick a study area."))
+        val table = area.tables.find { it.id == tableTypeId } ?: return Result.failure(IllegalArgumentException("Pick a table."))
+        if (partySize < 1) return Result.failure(IllegalArgumentException("Party size must be at least 1."))
+        if (partySize > table.seats) return Result.failure(IllegalArgumentException("A ${table.label} fits up to ${table.seats}."))
+        if (hours < 1) return Result.failure(IllegalArgumentException("Stay at least 1 hour."))
+        val (today, hour) = todayAndHour()
+        val open = place.weekly.hoursOn(today) ?: return Result.failure(IllegalArgumentException("${place.name} is closed today."))
+        if (hour !in open.openHour until open.closeHour) {
+            return Result.failure(IllegalArgumentException("You're outside today's hours (${open.label})."))
+        }
+        if (hour + hours > open.closeHour) {
+            return Result.failure(IllegalArgumentException("The stay must end by ${BookingHours.hourLabel(open.closeHour)}."))
+        }
+        if (_state.value.reservations.tablesLeftFor(placeId, table, today, hour, hours) == 0) {
+            return Result.failure(IllegalArgumentException("No ${table.label}s are free for that long right now."))
+        }
+        val reservation = Reservation(
+            id = newId("walk"),
+            studyPlaceId = placeId,
+            studentId = "",
+            studentName = customerName.trim().ifBlank { "Walk-in guest" },
+            areaName = areaName,
+            date = today,
+            timeSlot = BookingHours.rangeLabel(hour, hours),
+            partySize = partySize,
+            notes = "",
+            status = ReservationStatus.ACCEPTED,
+            startHour = hour,
+            durationHours = hours,
+            tableTypeId = table.id,
+            tableSeats = table.seats,
+            totalPrice = table.priceFor(hours),
+            history = listOf(ReservationEvent("Walk-in checked in at the counter", BookingDates.stamp(now()))),
+            walkIn = true,
+            checkedInAt = now()
+        )
+        _state.update { it.copy(reservations = it.reservations + reservation) }
+        return Result.success(reservation)
+    }
+
+    /** A student with an approved booking for today arrives. */
+    fun checkIn(actor: UserAccount, reservationId: String): Result<Unit> {
+        val rsv = _state.value.reservations.find { it.id == reservationId } ?: return Result.failure(IllegalArgumentException("Reservation not found."))
+        AccessControl.requireShopScope(actor, rsv.studyPlaceId)
+        if (rsv.status != ReservationStatus.ACCEPTED) return Result.failure(IllegalArgumentException("Only approved bookings can check in."))
+        if (rsv.checkedInAt != null) return Result.failure(IllegalArgumentException("Already checked in."))
+        if (rsv.date != todayAndHour().first) return Result.failure(IllegalArgumentException("This booking is for ${BookingDates.display(rsv.date)}."))
+        updateReservation(reservationId, "Checked in") { it.copy(checkedInAt = now()) }
+        return Result.success(Unit)
+    }
+
+    /** Adds [hours] to a stay in progress, if the same table is still free and the place is still open. */
+    fun extendStay(actor: UserAccount, reservationId: String, hours: Int = 1): Result<Unit> {
+        val rsv = _state.value.reservations.find { it.id == reservationId } ?: return Result.failure(IllegalArgumentException("Reservation not found."))
+        AccessControl.requireShopScope(actor, rsv.studyPlaceId)
+        if (!rsv.isCheckedIn) return Result.failure(IllegalArgumentException("Check the customer in first."))
+        val place = placeById(rsv.studyPlaceId) ?: return Result.failure(IllegalArgumentException("Study place not found."))
+        val table = place.studyAreas.flatMap { it.tables }.find { it.id == rsv.tableTypeId }
+            ?: return Result.failure(IllegalArgumentException("That table no longer exists."))
+        val end = rsv.startHour + rsv.durationHours
+        val close = place.weekly.hoursOn(rsv.date)?.closeHour ?: end
+        if (end + hours > close) return Result.failure(IllegalArgumentException("Can't extend past closing (${BookingHours.hourLabel(close)})."))
+        if (_state.value.reservations.tablesLeftFor(place.id, table, rsv.date, end, hours) == 0) {
+            return Result.failure(IllegalArgumentException("The table is booked from ${BookingHours.hourLabel(end)}."))
+        }
+        val newHours = rsv.durationHours + hours
+        updateReservation(reservationId, "Extended by $hours hr · now until ${BookingHours.hourLabel(rsv.startHour + newHours)}") {
+            it.copy(
+                durationHours = newHours,
+                timeSlot = BookingHours.rangeLabel(it.startHour, newHours),
+                totalPrice = it.totalPrice + table.priceFor(hours)
             )
         }
-        // The shop backing out is never the student's fault: refund in full.
-        if (status == ReservationStatus.CANCELLED || status == ReservationStatus.REJECTED) {
-            refund(reservationId) { paid -> paid }
+        return Result.success(Unit)
+    }
+
+    /** Adds food, a drink or a service to an open bill; the same item again just raises the quantity. */
+    fun addBillItem(actor: UserAccount, reservationId: String, name: String, unitPrice: Double, qty: Int = 1, kind: String = "OTHER"): Result<Unit> {
+        val rsv = _state.value.reservations.find { it.id == reservationId } ?: return Result.failure(IllegalArgumentException("Reservation not found."))
+        AccessControl.requireShopScope(actor, rsv.studyPlaceId)
+        if (!rsv.isCheckedIn) return Result.failure(IllegalArgumentException("Check the customer in first."))
+        if (name.isBlank() || qty < 1 || unitPrice < 0.0) return Result.failure(IllegalArgumentException("Enter an item, a price and a quantity."))
+        updateReservation(reservationId, "Added ${qty}× ${name.trim()} (${peso(unitPrice * qty)})") { r ->
+            val same = r.extras.find { it.name == name.trim() && it.unitPrice == unitPrice }
+            r.copy(extras = if (same != null) r.extras.map { if (it.id == same.id) it.copy(qty = it.qty + qty) else it }
+                else r.extras + BillItem(newId("item"), name.trim(), unitPrice, qty, kind))
+        }
+        return Result.success(Unit)
+    }
+
+    fun removeBillItem(actor: UserAccount, reservationId: String, itemId: String): Result<Unit> {
+        val rsv = _state.value.reservations.find { it.id == reservationId } ?: return Result.failure(IllegalArgumentException("Reservation not found."))
+        AccessControl.requireShopScope(actor, rsv.studyPlaceId)
+        if (!rsv.isCheckedIn) return Result.failure(IllegalArgumentException("This bill is already closed."))
+        val item = rsv.extras.find { it.id == itemId } ?: return Result.failure(IllegalArgumentException("Item not found."))
+        updateReservation(reservationId, "Removed ${item.name}") { r -> r.copy(extras = r.extras.filterNot { it.id == itemId }) }
+        return Result.success(Unit)
+    }
+
+    /** Closes the bill: needs everything paid, then frees the table and completes the booking. */
+    fun checkOut(actor: UserAccount, reservationId: String): Result<Unit> {
+        val rsv = _state.value.reservations.find { it.id == reservationId } ?: return Result.failure(IllegalArgumentException("Reservation not found."))
+        AccessControl.requireShopScope(actor, rsv.studyPlaceId)
+        if (!rsv.isCheckedIn) return Result.failure(IllegalArgumentException("This customer isn't checked in."))
+        val balance = _state.value.payments.balanceFor(rsv)
+        if (balance > 0.0) return Result.failure(IllegalArgumentException("Collect the ${peso(balance)} balance first."))
+        updateReservation(reservationId, "Checked out · ${peso(rsv.billTotal)} billed") {
+            it.copy(status = ReservationStatus.COMPLETED, checkedOutAt = now())
+        }
+        return Result.success(Unit)
+    }
+
+    private fun updateReservation(reservationId: String, event: String, change: (Reservation) -> Reservation) {
+        val entry = ReservationEvent(event, BookingDates.stamp(now()))
+        _state.update { current ->
+            current.copy(reservations = current.reservations.map {
+                if (it.id == reservationId) change(it).let { r -> r.copy(history = r.history + entry) } else it
+            })
         }
     }
+
+    private inline fun String.ifNotBlank(text: (String) -> String) = if (isNotBlank()) text(this) else ""
 
     /**
      * Student cancels their own pending or accepted booking before it starts. Frees the table and refunds
@@ -285,12 +497,11 @@ class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis
         if (msUntilStart <= 0) {
             return Result.failure(IllegalArgumentException("This booking has already started."))
         }
-        _state.update { current ->
-            current.copy(reservations = current.reservations.map {
-                if (it.id == reservationId) it.copy(status = ReservationStatus.CANCELLED) else it
-            })
+        val refunded = refund(reservationId) { paid -> CancellationPolicy.studentRefund(paid, msUntilStart) }
+        updateReservation(reservationId, "Cancelled by you" + if (refunded > 0) " · ${peso(refunded)} refunded" else "") {
+            it.copy(status = ReservationStatus.CANCELLED)
         }
-        return Result.success(refund(reservationId) { paid -> CancellationPolicy.studentRefund(paid, msUntilStart) })
+        return Result.success(refunded)
     }
 
     /**
@@ -317,17 +528,31 @@ class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis
         return Result.success(targets.size)
     }
 
-    /** Refunds the successful payment for [reservationId], if any, and returns the amount refunded. */
+    /**
+     * Refunds [amountFor] of everything paid for [reservationId] (downpayment and balance alike), newest payment
+     * first, and returns the total refunded.
+     */
     private fun refund(reservationId: String, amountFor: (Double) -> Double): Double {
-        val payment = _state.value.payments.find { it.reservationId == reservationId && it.status == "SUCCESS" } ?: return 0.0
-        val amount = amountFor(payment.amount).coerceIn(0.0, payment.amount)
-        val refunded = payment.copy(
-            status = if (amount >= payment.amount) "REFUNDED" else "PARTIALLY_REFUNDED",
-            refundAmount = amount,
-            refundedAt = BookingDates.stamp(now())
-        )
-        _state.update { current -> current.copy(payments = current.payments.map { if (it.id == payment.id) refunded else it }) }
-        return amount
+        val paid = _state.value.payments.filter { it.reservationId == reservationId && it.status == "SUCCESS" }
+        val total = paid.sumOf { it.amount }
+        if (total <= 0.0) return 0.0
+        var left = amountFor(total).coerceIn(0.0, total)
+        val refunded = left
+        val stamp = BookingDates.stamp(now())
+        val updates = paid.reversed().associate { payment ->
+            val back = minOf(left, payment.amount)
+            left -= back
+            payment.id to when {
+                back <= 0.0 -> payment // kept by the shop under the late-cancellation rule
+                else -> payment.copy(
+                    status = if (back >= payment.amount) "REFUNDED" else "PARTIALLY_REFUNDED",
+                    refundAmount = back,
+                    refundedAt = stamp
+                )
+            }
+        }
+        _state.update { current -> current.copy(payments = current.payments.map { updates[it.id] ?: it }) }
+        return refunded
     }
 
     fun replyToReview(actor: UserAccount, reviewId: String, reply: String) {
@@ -374,11 +599,17 @@ class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis
         }
         val area = place.studyAreas.find { it.name == areaName }
             ?: return Result.failure(IllegalArgumentException("Pick a study area."))
-        if (startHour !in BookingHours.starts) {
-            return Result.failure(IllegalArgumentException("Pick a start time between ${BookingHours.hourLabel(BookingHours.OPEN)} and ${BookingHours.hourLabel(BookingHours.CLOSE - 1)}."))
+        // Bookings must fit the place's own hours for that day.
+        val dayHours = place.weekly.hoursOn(date)
+            ?: return Result.failure(IllegalArgumentException(
+                place.weekly.closureOn(date)?.let { c -> "${place.name} is closed on ${BookingDates.display(date)}" + if (c.note.isNotBlank()) " (${c.note})." else "." }
+                    ?: "${place.name} is closed on ${BookingDates.weekday(date)}s."
+            ))
+        if (startHour !in dayHours.openHour until dayHours.closeHour) {
+            return Result.failure(IllegalArgumentException("Pick a start time between ${BookingHours.hourLabel(dayHours.openHour)} and ${BookingHours.hourLabel(dayHours.closeHour - 1)}."))
         }
-        if (hours < 1 || hours > BookingHours.maxHoursFrom(startHour)) {
-            return Result.failure(IllegalArgumentException("Bookings must end by ${BookingHours.hourLabel(BookingHours.CLOSE)}."))
+        if (hours < 1 || startHour + hours > dayHours.closeHour) {
+            return Result.failure(IllegalArgumentException("Bookings must end by ${BookingHours.hourLabel(dayHours.closeHour)}."))
         }
         if (partySize < 1) {
             return Result.failure(IllegalArgumentException("Party size must be at least 1."))
@@ -409,7 +640,8 @@ class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis
             durationHours = hours,
             tableTypeId = table.id,
             tableSeats = table.seats,
-            totalPrice = table.priceFor(hours)
+            totalPrice = table.priceFor(hours),
+            history = listOf(ReservationEvent("Booking requested", BookingDates.stamp(now())))
         )
         _state.update { it.copy(reservations = it.reservations + reservation) }
         return Result.success(reservation)
@@ -428,19 +660,30 @@ class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis
             return Result.failure(ForbiddenActionException("You can only pay for your own reservations."))
         }
         if (reservation.status != ReservationStatus.ACCEPTED) {
-            return Result.failure(IllegalArgumentException("Only accepted reservations can be paid."))
+            return Result.failure(IllegalArgumentException("Only approved reservations can be paid."))
         }
-        if (_state.value.payments.any { it.reservationId == reservationId }) {
+        if (reservation.totalPrice <= 0.0) {
+            return Result.failure(IllegalArgumentException("This reservation is free — no payment needed."))
+        }
+        val payments = _state.value.payments
+        val paid = payments.paidFor(reservationId)
+        val balance = payments.balanceFor(reservation)
+        if (balance <= 0.0) {
             return Result.failure(IllegalArgumentException("This reservation is already paid."))
         }
         if (PaymentMethod.entries.none { paymentMethod.startsWith(it.label) }) {
             return Result.failure(IllegalArgumentException("Choose GCash or Maya."))
         }
-        if (reservation.totalPrice <= 0.0) {
-            return Result.failure(IllegalArgumentException("This reservation is free — no payment needed."))
-        }
-        if (amount != reservation.totalPrice) {
-            return Result.failure(IllegalArgumentException("The amount due is ${peso(reservation.totalPrice)}."))
+        // First payment: everything, or the downpayment. After a downpayment: exactly the balance.
+        val downpayment = PaymentPolicy.downpayment(reservation.totalPrice)
+        val kind = when {
+            paid > 0.0 && amount == balance -> PaymentKind.BALANCE
+            paid <= 0.0 && amount == reservation.totalPrice -> PaymentKind.FULL
+            paid <= 0.0 && amount == downpayment -> PaymentKind.DOWNPAYMENT
+            paid > 0.0 -> return Result.failure(IllegalArgumentException("The remaining balance is ${peso(balance)}."))
+            else -> return Result.failure(IllegalArgumentException(
+                "Pay ${peso(reservation.totalPrice)} in full or a ${peso(downpayment)} downpayment."
+            ))
         }
 
         val payment = Payment(
@@ -450,9 +693,11 @@ class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis
             paymentMethod = paymentMethod,
             status = "SUCCESS",
             transactionRef = "TRX-${now()}",
-            paidAt = BookingDates.stamp(now())
+            paidAt = BookingDates.stamp(now()),
+            kind = kind
         )
         _state.update { it.copy(payments = it.payments + payment) }
+        updateReservation(reservationId, "${PaymentKind.label(kind)} of ${peso(amount)} paid via ${paymentMethod.substringBefore(" ·")}") { it }
         return Result.success(payment)
     }
 
@@ -500,9 +745,73 @@ class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis
         _state.update { it.copy(reports = it.reports + report) }
     }
 
-    fun setPlaceStatus(actor: UserAccount, placeId: String, status: PlaceStatus) {
+    /**
+     * Super Admin decision on a listing. Rejecting needs a [note] the owner will see; approving a new
+     * application records when it was reviewed.
+     */
+    fun setPlaceStatus(actor: UserAccount, placeId: String, status: PlaceStatus, note: String = "") {
         AccessControl.requireSuperAdmin(actor)
-        mutatePlace(placeId) { it.copy(status = status) }
+        require(status != PlaceStatus.REJECTED || note.isNotBlank()) { "Give the owner a reason for rejecting." }
+        val stamp = BookingDates.stamp(now())
+        mutatePlace(placeId) { place ->
+            place.copy(
+                status = status,
+                registration = place.registration?.let { r ->
+                    if (status == PlaceStatus.APPROVED || status == PlaceStatus.REJECTED) {
+                        r.copy(reviewedAt = stamp, reviewNote = if (status == PlaceStatus.REJECTED) note.trim() else "")
+                    } else r
+                }
+            )
+        }
+    }
+
+    /** The owner fixes a rejected application (permit details) and sends it back for review. */
+    fun resubmitRegistration(actor: UserAccount, placeId: String, permitNumber: String, permitPhoto: String?): Result<Unit> {
+        AccessControl.requireShopScope(actor, placeId)
+        val place = placeById(placeId) ?: return Result.failure(IllegalArgumentException("Study place not found."))
+        val registration = place.registration ?: return Result.failure(IllegalArgumentException("There's no application to resubmit."))
+        if (place.status != PlaceStatus.REJECTED) return Result.failure(IllegalArgumentException("Only rejected applications can be resubmitted."))
+        OwnerApplication.permitProblem(permitNumber)?.let { return Result.failure(IllegalArgumentException(it)) }
+        if (permitPhoto == null) return Result.failure(IllegalArgumentException("Add a photo of your business permit."))
+        mutatePlace(placeId) {
+            it.copy(
+                status = PlaceStatus.PENDING,
+                registration = registration.copy(
+                    permitNumber = permitNumber.trim().uppercase(),
+                    permitPhoto = permitPhoto,
+                    submittedAt = BookingDates.stamp(now()),
+                    reviewedAt = "",
+                    reviewNote = "",
+                    resubmissions = registration.resubmissions + 1
+                )
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    /** Adds or edits one of the place's services. */
+    fun upsertService(actor: UserAccount, placeId: String, service: PlaceService) {
+        AccessControl.requireShopScope(actor, placeId)
+        require(service.name.isNotBlank()) { "Give the service a name." }
+        require(service.price >= 0.0) { "Price can't be negative." }
+        val clean = service.copy(id = service.id.ifBlank { newId("svc") }, name = service.name.trim(), description = service.description.trim())
+        mutatePlace(placeId) { place ->
+            val exists = place.services.any { it.id == clean.id }
+            place.copy(services = if (exists) place.services.map { if (it.id == clean.id) clean else it } else place.services + clean)
+        }
+    }
+
+    fun deleteService(actor: UserAccount, placeId: String, serviceId: String) {
+        AccessControl.requireShopScope(actor, placeId)
+        mutatePlace(placeId) { place -> place.copy(services = place.services.filterNot { it.id == serviceId }) }
+    }
+
+    /** Saves the weekly hours and closures; booking hours follow them from now on. */
+    fun updateSchedule(actor: UserAccount, placeId: String, schedule: WeeklySchedule) {
+        AccessControl.requireShopScope(actor, placeId)
+        schedule.problem()?.let { throw IllegalArgumentException(it) }
+        val sorted = schedule.copy(closures = schedule.closures.distinctBy { it.date }.sortedBy { it.date })
+        mutatePlace(placeId) { it.copy(schedule = sorted, openingHours = sorted.toLegacy()) }
     }
 
     fun setUserEnabled(actor: UserAccount, userId: String, enabled: Boolean) {
@@ -585,259 +894,11 @@ class StudyHubRepository(private val now: () -> Long = System::currentTimeMillis
     }
 
     companion object {
-        const val PLACE_COFFEE_A = "place_coffee_a"
-        const val PLACE_COFFEE_B = "place_coffee_b"
-        const val PLACE_LIBRARY = "place_library"
-        const val PLACE_COWORK = "place_cowork"
-        const val PLACE_PENDING = "place_pending"
+        /** Payment methods the shop can take at the counter. */
+        const val COUNTER_CASH = "Cash"
+        val COUNTER_METHODS = listOf(COUNTER_CASH, "GCash", "Maya")
 
         fun newId(prefix: String): String = "${prefix}_${UUID.randomUUID().toString().take(8)}"
     }
 }
 
-private fun seedReservation(
-    id: String, place: StudyPlace, studentId: String, studentName: String, tableId: String, date: String,
-    startHour: Int, hours: Int, party: Int, notes: String, status: ReservationStatus
-): Reservation {
-    val area = place.studyAreas.first { a -> a.tables.any { it.id == tableId } }
-    val table = area.tables.first { it.id == tableId }
-    return Reservation(
-        id, place.id, studentId, studentName, area.name, date, BookingHours.rangeLabel(startHour, hours),
-        party, notes, status, startHour = startHour, durationHours = hours,
-        tableTypeId = table.id, tableSeats = table.seats, totalPrice = table.priceFor(hours)
-    )
-}
-
-private fun seed(): StudyHubState {
-    val coffeeA = StudyPlace(
-        id = StudyHubRepository.PLACE_COFFEE_A,
-        name = "Bean & Quiet Coffee",
-        type = "Coffee Shop",
-        logoEmoji = "☕",
-        photos = listOf("☕", "📖", "🪴"),
-        description = "Specialty coffee, long tables, and a no-call zone for focused studying.",
-        address = "12 Pioneer Ave, Dadiangas North, General Santos City",
-        contactPhone = "0917 111 0001",
-        contactEmail = "hello@beanquiet.example",
-        openingHours = OpeningHours(sunday = "10:00 AM – 6:00 PM"),
-        socials = SocialLinks(
-            instagram = "@beanandquiet",
-            facebook = "Bean and Quiet Coffee",
-            website = "https://beanquiet.example"
-        ),
-        amenities = listOf("Wi-Fi", "Power outlets", "Air-con", "Restroom", "Quiet zone"),
-        wifi = true,
-        powerOutlets = "Outlet at every table along the wall seats",
-        airConditioning = true,
-        seatingCapacity = 42,
-        noiseLevel = NoiseLevel.QUIET,
-        reservationsAvailable = true,
-        studyRules = "Headphones for calls. Keep conversations low. One drink minimum after 2 hours.",
-        studyAreas = listOf(
-            StudyArea("area_a1", "Quiet wall seats", "Desks with outlets along the wall", listOf(TableType("t_a1_1", 1, 8, 40.0), TableType("t_a1_2", 2, 2, 70.0))),
-            StudyArea("area_a2", "Group tables", "Big tables for projects", listOf(TableType("t_a2_4", 4, 2, 150.0), TableType("t_a2_8", 8, 1, 250.0))),
-            StudyArea("area_a3", "Mezzanine", "Laptop-friendly high tables", listOf(TableType("t_a3_2", 2, 5, 60.0)))
-        ),
-        status = PlaceStatus.APPROVED,
-        neighborhood = "Pioneer Ave / city center",
-        latitude = 6.1131, longitude = 125.1716
-    )
-    val coffeeB = StudyPlace(
-        id = StudyHubRepository.PLACE_COFFEE_B,
-        name = "Campus Brew",
-        type = "Coffee Shop",
-        logoEmoji = "🥐",
-        photos = listOf("🥐", "🧃", "💻"),
-        description = "Student-priced drinks, pastries, and a livelier vibe near campus.",
-        address = "88 Mabuhay Rd, Fatima, General Santos City",
-        contactPhone = "0917 222 0002",
-        contactEmail = "hi@campusbrew.example",
-        openingHours = OpeningHours(friday = "7:00 AM – 12:00 AM", saturday = "8:00 AM – 12:00 AM"),
-        socials = SocialLinks(instagram = "@campusbrew", tiktok = "@campusbrew"),
-        amenities = listOf("Wi-Fi", "Air-con", "Pastries", "Restroom"),
-        wifi = true,
-        powerOutlets = "Shared outlets on every other table",
-        airConditioning = true,
-        seatingCapacity = 60,
-        noiseLevel = NoiseLevel.LIVELY,
-        reservationsAvailable = false,
-        studyRules = "No saving seats for more than 15 minutes. Clean up after group work.",
-        studyAreas = listOf(
-            StudyArea("area_b1", "Bar seating", "Quick laptop spots", listOf(TableType("t_b1_1", 1, 8, 30.0))),
-            StudyArea("area_b2", "Commons", "Open tables", listOf(TableType("t_b2_4", 4, 6, 100.0), TableType("t_b2_8", 8, 2, 180.0)))
-        ),
-        status = PlaceStatus.APPROVED,
-        neighborhood = "Fatima / near MSU campus",
-        latitude = 6.0636, longitude = 125.1275
-    )
-    val library = StudyPlace(
-        id = StudyHubRepository.PLACE_LIBRARY,
-        name = "Riverside Public Library",
-        type = "Library",
-        logoEmoji = "📚",
-        photos = listOf("📚", "🛋️", "🔇"),
-        description = "Silent floors, group study rooms, and free public Wi-Fi.",
-        address = "5 Santiago Blvd, Dadiangas South, General Santos City",
-        contactPhone = "(083) 555-0100",
-        contactEmail = "info@riverside-lib.example",
-        openingHours = OpeningHours(
-            monday = "9:00 AM – 7:00 PM",
-            tuesday = "9:00 AM – 7:00 PM",
-            wednesday = "9:00 AM – 7:00 PM",
-            thursday = "9:00 AM – 7:00 PM",
-            friday = "9:00 AM – 5:00 PM",
-            saturday = "9:00 AM – 4:00 PM",
-            sunday = "Closed"
-        ),
-        socials = SocialLinks(facebook = "Riverside Public Library", website = "https://riverside-lib.example"),
-        amenities = listOf("Wi-Fi", "Power outlets", "Air-con", "Printer", "Lockers"),
-        wifi = true,
-        powerOutlets = "Carrels and group rooms fully wired",
-        airConditioning = true,
-        seatingCapacity = 180,
-        noiseLevel = NoiseLevel.QUIET,
-        reservationsAvailable = true,
-        studyRules = "Silent floor on 3F. Food only in the lobby cafe. Valid ID for room booking.",
-        studyAreas = listOf(
-            StudyArea("area_l1", "Silent 3F", "Individual carrels", listOf(TableType("t_l1_1", 1, 40, 0.0))),
-            StudyArea("area_l2", "Group room A", "Whiteboard room", listOf(TableType("t_l2_8", 8, 1, 200.0))),
-            StudyArea("area_l3", "Reading hall", "Open tables", listOf(TableType("t_l3_4", 4, 20, 0.0)))
-        ),
-        status = PlaceStatus.APPROVED,
-        neighborhood = "Santiago Blvd",
-        latitude = 6.1092, longitude = 125.1683
-    )
-    val cowork = StudyPlace(
-        id = StudyHubRepository.PLACE_COWORK,
-        name = "Focus Loft Coworking",
-        type = "Coworking Space",
-        logoEmoji = "🏢",
-        photos = listOf("🏢", "🧠", "🔌"),
-        description = "Day-pass coworking with meeting rooms and strong Wi-Fi for thesis sprints.",
-        address = "20 J. Catolico Ave, Lagao, General Santos City",
-        contactPhone = "0918 333 0003",
-        contactEmail = "stay@focusloft.example",
-        openingHours = OpeningHours(),
-        socials = SocialLinks(instagram = "@focusloft", website = "https://focusloft.example"),
-        amenities = listOf("Wi-Fi", "Power outlets", "Air-con", "Meeting rooms", "Printer", "Kitchenette"),
-        wifi = true,
-        powerOutlets = "Dedicated outlet and USB-C at every hot desk",
-        airConditioning = true,
-        seatingCapacity = 48,
-        noiseLevel = NoiseLevel.MODERATE,
-        reservationsAvailable = true,
-        studyRules = "Day pass required. Phone booths for calls. No overnight storage.",
-        studyAreas = listOf(
-            StudyArea("area_c1", "Hot desks", "Open coworking", listOf(TableType("t_c1_1", 1, 30, 60.0))),
-            StudyArea("area_c2", "Phone booths", "Private calls", listOf(TableType("t_c2_1", 1, 4, 50.0))),
-            StudyArea("area_c3", "Huddle room", "Meeting room with screen", listOf(TableType("t_c3_4", 4, 1, 180.0)))
-        ),
-        status = PlaceStatus.APPROVED,
-        neighborhood = "Lagao / KCC area",
-        latitude = 6.1205, longitude = 125.1868
-    )
-    val pending = StudyPlace(
-        id = StudyHubRepository.PLACE_PENDING,
-        name = "Night Owl Study Cafe",
-        type = "Coffee Shop",
-        logoEmoji = "🦉",
-        photos = listOf("🦉", "🌙"),
-        description = "24-hour study cafe application awaiting Super Admin review.",
-        address = "3 Laurel Ave, Dadiangas East, General Santos City",
-        contactPhone = "0919 444 0004",
-        contactEmail = "owl@nightowl.example",
-        openingHours = OpeningHours(
-            monday = "Open 24 hours",
-            tuesday = "Open 24 hours",
-            wednesday = "Open 24 hours",
-            thursday = "Open 24 hours",
-            friday = "Open 24 hours",
-            saturday = "Open 24 hours",
-            sunday = "Open 24 hours"
-        ),
-        socials = SocialLinks(),
-        amenities = listOf("Wi-Fi", "Air-con"),
-        wifi = true,
-        powerOutlets = "To be listed after approval",
-        airConditioning = true,
-        seatingCapacity = 28,
-        noiseLevel = NoiseLevel.MODERATE,
-        reservationsAvailable = false,
-        studyRules = "Draft rules.",
-        studyAreas = listOf(StudyArea("area_p1", "Main cafe", "Open seating", listOf(TableType("t_p1_4", 4, 7, 80.0)))),
-        status = PlaceStatus.PENDING,
-        neighborhood = "Downtown / Laurel Ave",
-        latitude = 6.1149, longitude = 125.1760
-    )
-
-    val users = listOf(
-        UserAccount("user_super", "KaTuon Ta Super Admin", "superadmin@katuonta.app", "admin123", UserRole.SUPER_ADMIN),
-        UserAccount("user_coffee_a", "Bean & Quiet Admin", "coffeea@katuonta.app", "shop123", UserRole.SHOP_ADMIN, StudyHubRepository.PLACE_COFFEE_A),
-        UserAccount("user_coffee_b", "Campus Brew Admin", "coffeeb@katuonta.app", "shop123", UserRole.SHOP_ADMIN, StudyHubRepository.PLACE_COFFEE_B),
-        UserAccount("user_library", "Library Admin", "library@katuonta.app", "shop123", UserRole.SHOP_ADMIN, StudyHubRepository.PLACE_LIBRARY),
-        UserAccount("user_cowork", "Focus Loft Admin", "cowork@katuonta.app", "shop123", UserRole.SHOP_ADMIN, StudyHubRepository.PLACE_COWORK),
-        UserAccount("user_owl", "Night Owl Owner", "owl@nightowl.example", "shop123", UserRole.SHOP_ADMIN, StudyHubRepository.PLACE_PENDING),
-        UserAccount("user_student", "Alex Rivera", "student@katuonta.app", "student123", UserRole.STUDENT),
-        UserAccount("user_student_2", "Mia Santos", "mia@katuonta.app", "student123", UserRole.STUDENT)
-    )
-
-    val menu = listOf(
-        MenuItem("m1", StudyHubRepository.PLACE_COFFEE_A, "Americano", "Double shot, hot or iced", 95.0, "☕", true, "Drinks"),
-        MenuItem("m2", StudyHubRepository.PLACE_COFFEE_A, "Matcha latte", "Ceremonial grade", 140.0, "🍵", true, "Drinks"),
-        MenuItem("m3", StudyHubRepository.PLACE_COFFEE_A, "Banana bread", "Walnut slice", 85.0, "🍞", true, "Food"),
-        MenuItem("m4", StudyHubRepository.PLACE_COFFEE_B, "Iced latte", "Student size", 79.0, "🧊", true, "Drinks"),
-        MenuItem("m5", StudyHubRepository.PLACE_COFFEE_B, "Tuna panini", "Toasted on request", 120.0, "🥪", true, "Food"),
-        MenuItem("m6", StudyHubRepository.PLACE_COFFEE_B, "Halo-halo frappe", "Seasonal", 99.0, "🍧", false, "Drinks"),
-        MenuItem("m7", StudyHubRepository.PLACE_LIBRARY, "Lobby drip coffee", "From the cafe kiosk", 60.0, "☕", true, "Drinks"),
-        MenuItem("m8", StudyHubRepository.PLACE_COWORK, "Filter coffee", "Included with day pass", 0.0, "☕", true, "Drinks"),
-        MenuItem("m9", StudyHubRepository.PLACE_COWORK, "Day pass", "8 hours + Wi-Fi", 350.0, "🎟️", true, "Access")
-    )
-
-    val promos = listOf(
-        Promotion("p1", StudyHubRepository.PLACE_COFFEE_A, "Student hours", "10% off drinks 1–5 PM with school ID", true, true),
-        Promotion("p2", StudyHubRepository.PLACE_COFFEE_B, "Thesis Thursdays", "Buy 1 frappe, get 1 pastry 50% off", true, true),
-        Promotion("p3", StudyHubRepository.PLACE_COWORK, "Exam week", "Day pass ₱299 for students this month", true, true)
-    )
-
-    val reservations = listOf(
-        seedReservation("r1", coffeeA, "user_student", "Alex Rivera", "t_a1_1", "2026-10-07", 14, 3, 1, "Need an outlet seat", ReservationStatus.PENDING),
-        // Demo: accepted but not yet paid, so the student can try checkout and cancellation.
-        seedReservation("r6", coffeeA, "user_student", "Alex Rivera", "t_a3_2", "2026-10-12", 10, 2, 2, "Study date with a classmate", ReservationStatus.ACCEPTED),
-        seedReservation("r2", library, "user_student_2", "Mia Santos", "t_l2_8", "2026-10-08", 10, 2, 5, "OS report", ReservationStatus.ACCEPTED),
-        // Demo: the 8-seat group table is taken 1–4 PM on Oct 8, so bigger parties must pick another time.
-        seedReservation("r3", coffeeA, "user_student_2", "Mia Santos", "t_a2_8", "2026-10-08", 13, 3, 7, "Thesis defense prep", ReservationStatus.ACCEPTED)
-    ) +
-        // Demo: every Quiet wall desk is booked 2–5 PM on Oct 9; the rest of the day is open.
-        (1..8).map { seedReservation("r_q1_$it", coffeeA, "user_student_2", "Mia Santos", "t_a1_1", "2026-10-09", 14, 3, 1, "Review class", ReservationStatus.ACCEPTED) } +
-        (1..2).map { seedReservation("r_q2_$it", coffeeA, "user_student_2", "Mia Santos", "t_a1_2", "2026-10-09", 14, 3, 2, "Review class", ReservationStatus.ACCEPTED) } +
-        // Demo: every Group table is booked all day on Oct 10, so the day shows "Full".
-        listOf("t_a2_4", "t_a2_4", "t_a2_8").mapIndexed { i, table ->
-            seedReservation("r_g_$i", coffeeA, "user_student_2", "Mia Santos", table, "2026-10-10",
-                BookingHours.OPEN, BookingHours.CLOSE - BookingHours.OPEN, 4, "All-day study group", ReservationStatus.ACCEPTED)
-        }
-
-    val reviews = listOf(
-        Review("v1", StudyHubRepository.PLACE_COFFEE_A, "user_student", "Alex Rivera", 5, "Perfect quiet corner. Wi-Fi held through my exam review."),
-        Review("v2", StudyHubRepository.PLACE_COFFEE_B, "user_student_2", "Mia Santos", 4, "Great prices, a bit noisy after 4 PM.", "Thanks Mia — we added extra study tables upstairs!"),
-        Review("v3", StudyHubRepository.PLACE_LIBRARY, "user_student", "Alex Rivera", 5, "Group room booking was smooth.")
-    )
-
-    val reports = listOf(
-        ContentReport("rpt1", "Mia Santos", "Review", "v2", "Checking spam — looks genuine", resolved = false)
-    )
-
-    val payments = listOf(
-        Payment("pay1", "r2", reservations.first { it.id == "r2" }.totalPrice, "GCash", "SUCCESS", "TRX-12345678", "Oct 5, 2026 3:12 PM")
-    )
-
-    return StudyHubState(
-        users = users,
-        places = listOf(coffeeA, coffeeB, library, cowork, pending),
-        menu = menu,
-        promotions = promos,
-        reservations = reservations,
-        reviews = reviews,
-        reports = reports,
-        payments = payments
-    )
-}

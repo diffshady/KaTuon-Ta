@@ -1,5 +1,7 @@
 package com.katuonta.app.data
 
+import kotlinx.serialization.Serializable
+
 enum class UserRole {
     STUDENT,
     SHOP_ADMIN,
@@ -27,6 +29,7 @@ enum class NoiseLevel {
     LIVELY
 }
 
+@Serializable
 data class UserAccount(
     val id: String,
     val name: String,
@@ -37,6 +40,7 @@ data class UserAccount(
     val enabled: Boolean = true
 )
 
+@Serializable
 data class OpeningHours(
     val monday: String = "8:00 AM – 10:00 PM",
     val tuesday: String = "8:00 AM – 10:00 PM",
@@ -47,6 +51,7 @@ data class OpeningHours(
     val sunday: String = "9:00 AM – 8:00 PM"
 )
 
+@Serializable
 data class SocialLinks(
     val facebook: String = "",
     val instagram: String = "",
@@ -55,6 +60,7 @@ data class SocialLinks(
 )
 
 /** One kind of table in an area: seats per table, how many such tables exist, and the hourly rate for the whole table. */
+@Serializable
 data class TableType(
     val id: String,
     val seats: Int,
@@ -62,6 +68,7 @@ data class TableType(
     val pricePerHour: Double
 )
 
+@Serializable
 data class StudyArea(
     val id: String,
     val name: String,
@@ -75,6 +82,7 @@ data class StudyArea(
     val largestTable: Int get() = tables.maxOfOrNull { it.seats } ?: 0
 }
 
+@Serializable
 data class StudyPlace(
     val id: String,
     val name: String,
@@ -90,7 +98,8 @@ data class StudyPlace(
     val amenities: List<String>,
     val wifi: Boolean,
     val powerOutlets: String,
-    val airConditioning: Boolean,
+    /** Null when it isn't known yet. */
+    val airConditioning: Boolean?,
     val seatingCapacity: Int,
     val noiseLevel: NoiseLevel,
     val reservationsAvailable: Boolean,
@@ -100,9 +109,51 @@ data class StudyPlace(
     val neighborhood: String,
     /** Map pin; when missing, "View on map" searches by name and address instead. */
     val latitude: Double? = null,
-    val longitude: Double? = null
+    val longitude: Double? = null,
+    /** Uploaded banner image (file path in app storage); the emoji header is shown when missing. */
+    val coverPhoto: String? = null,
+    /** Uploaded shop picture used in place of [logoEmoji] on cards and headers. */
+    val logoPhoto: String? = null,
+    /** Structured weekly hours and closures; null for places saved before schedules existed (see [weekly]). */
+    val schedule: WeeklySchedule? = null,
+    /** Extra services the place offers (printing, lockers…), managed by the shop. */
+    val services: List<PlaceService> = emptyList(),
+    /** What the owner submitted when registering, and the Super Admin's review. Null for seeded places. */
+    val registration: Registration? = null
 )
 
+@Serializable
+data class PlaceService(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val emoji: String = "✨",
+    /** 0 means free. */
+    val price: Double = 0.0,
+    /** "per hour", "per page", "per day", "per use" or blank. */
+    val unit: String = "",
+    val available: Boolean = true
+) {
+    val priceLabel: String get() = if (price <= 0.0) "Free" else peso(price) + if (unit.isNotBlank()) " $unit" else ""
+}
+
+/** An owner's application to list a place, checked by a Super Admin before the place goes live. */
+@Serializable
+data class Registration(
+    val ownerName: String,
+    val ownerEmail: String,
+    val ownerMobile: String,
+    val permitNumber: String,
+    /** Photo of the business permit (file path in app storage). */
+    val permitPhoto: String? = null,
+    val submittedAt: String,
+    val reviewedAt: String = "",
+    /** The Super Admin's reason when rejecting; shown to the owner. */
+    val reviewNote: String = "",
+    val resubmissions: Int = 0
+)
+
+@Serializable
 data class MenuItem(
     val id: String,
     val studyPlaceId: String,
@@ -111,9 +162,12 @@ data class MenuItem(
     val price: Double,
     val imageEmoji: String,
     val available: Boolean,
-    val category: String
+    val category: String,
+    /** Uploaded product picture (file path in app storage); [imageEmoji] is shown when missing. */
+    val photo: String? = null
 )
 
+@Serializable
 data class Promotion(
     val id: String,
     val studyPlaceId: String,
@@ -123,6 +177,7 @@ data class Promotion(
     val active: Boolean
 )
 
+@Serializable
 data class Reservation(
     val id: String,
     val studyPlaceId: String,
@@ -142,13 +197,31 @@ data class Reservation(
     val tableSeats: Int = 0,
     val totalPrice: Double = 0.0,
     /** Student removed it from "My reservations"; the shop still keeps it in its history. */
-    val hiddenByStudent: Boolean = false
+    val hiddenByStudent: Boolean = false,
+    /** Why the shop rejected or cancelled it; shown to the student. */
+    val statusNote: String = "",
+    /** What happened to the booking, oldest first: requested, approved, payments, cancellation… */
+    val history: List<ReservationEvent> = emptyList(),
+    /** Recorded at the counter for a customer without a booking (no student account). */
+    val walkIn: Boolean = false,
+    /** When the customer arrived and left (epoch millis); null until it happens. */
+    val checkedInAt: Long? = null,
+    val checkedOutAt: Long? = null,
+    /** Food, drinks and services added to the bill at the counter. */
+    val extras: List<BillItem> = emptyList()
 ) {
+    /** Seat time plus everything added at the counter. */
+    val billTotal: Double get() = totalPrice + extras.sumOf { it.total }
+
+    /** In the shop right now. */
+    val isCheckedIn: Boolean get() = checkedInAt != null && checkedOutAt == null && status == ReservationStatus.ACCEPTED
+
     /** Finished bookings (nothing left to pay, cancel, or attend) can be removed from the student's list. */
     val isFinished: Boolean
         get() = status == ReservationStatus.CANCELLED || status == ReservationStatus.REJECTED || status == ReservationStatus.COMPLETED
 }
 
+@Serializable
 data class Review(
     val id: String,
     val studyPlaceId: String,
@@ -159,6 +232,7 @@ data class Review(
     val shopReply: String? = null
 )
 
+@Serializable
 data class ContentReport(
     val id: String,
     val reporterName: String,
@@ -168,6 +242,7 @@ data class ContentReport(
     val resolved: Boolean = false
 )
 
+@Serializable
 data class Payment(
     val id: String,
     val reservationId: String,
@@ -177,9 +252,40 @@ data class Payment(
     val transactionRef: String,
     val paidAt: String,
     val refundAmount: Double = 0.0,
-    val refundedAt: String = ""
+    val refundedAt: String = "",
+    /** FULL, DOWNPAYMENT or BALANCE (the rest after a downpayment). */
+    val kind: String = PaymentKind.FULL
 )
 
+object PaymentKind {
+    const val FULL = "FULL"
+    const val DOWNPAYMENT = "DOWNPAYMENT"
+    const val BALANCE = "BALANCE"
+
+    fun label(kind: String) = when (kind) {
+        DOWNPAYMENT -> "Downpayment"
+        BALANCE -> "Balance"
+        else -> "Full payment"
+    }
+}
+
+@Serializable
+data class ReservationEvent(val text: String, val at: String)
+
+/** One line on a counter bill: a menu item, a service, or anything else the shop charges for. */
+@Serializable
+data class BillItem(
+    val id: String,
+    val name: String,
+    val unitPrice: Double,
+    val qty: Int = 1,
+    /** MENU, SERVICE or OTHER. */
+    val kind: String = "OTHER"
+) {
+    val total: Double get() = unitPrice * qty
+}
+
+@Serializable
 data class StudyHubState(
     val users: List<UserAccount> = emptyList(),
     val places: List<StudyPlace> = emptyList(),

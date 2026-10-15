@@ -3,6 +3,8 @@ package com.katuonta.app
 import com.katuonta.app.data.BookingDates
 import com.katuonta.app.data.BookingHours
 import com.katuonta.app.data.DaySeats
+import com.katuonta.app.data.DayHours
+import com.katuonta.app.data.WeeklySchedule
 import com.katuonta.app.data.StudyHubRepository
 import com.katuonta.app.data.TableType
 import com.katuonta.app.data.daySeats
@@ -17,9 +19,12 @@ import org.junit.Test
 import java.util.Calendar
 
 class BookingRulesTest {
-    private val repo = StudyHubRepository()
+    private val repo = StudyHubRepository(initial = TestSeed.state()).also { r ->
+        // Pin Bean & Quiet to 8 AM – 8 PM every day so these rules don't depend on what weekday the tests run.
+        r.updateSchedule(r.userById("user_coffee_a")!!, TestSeed.PLACE_COFFEE_A, WeeklySchedule(List(7) { DayHours(true, BookingHours.OPEN, BookingHours.CLOSE) }))
+    }
     private val student = repo.userById("user_student")!!
-    private val placeId = StudyHubRepository.PLACE_COFFEE_A
+    private val placeId = TestSeed.PLACE_COFFEE_A
     // Bean & Quiet "Group tables": 2 × 4-seat (₱150/hr) and 1 × 8-seat (₱250/hr).
     private val groupTables = repo.placeById(placeId)!!.studyAreas.first { it.name == "Group tables" }
     private val four = groupTables.tables.first { it.seats == 4 }
@@ -121,7 +126,7 @@ class BookingRulesTest {
         val rsv = book(futureDate(5), 14, 2, 2).getOrThrow()
         val admin = repo.userById("user_coffee_a")!!
         repo.updateReservationStatus(admin, rsv.id, com.katuonta.app.data.ReservationStatus.ACCEPTED)
-        assertEquals("The amount due is ₱300.", message(repo.payReservation(student, rsv.id, 10.0, "GCash")))
+        assertEquals("Pay ₱300 in full or a ₱150 downpayment.", message(repo.payReservation(student, rsv.id, 10.0, "GCash")))
         assertTrue(repo.payReservation(student, rsv.id, 300.0, "GCash").isSuccess)
     }
 

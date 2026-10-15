@@ -87,6 +87,38 @@ object CancellationPolicy {
         if (msUntilStart >= FULL_REFUND_HOURS * 3_600_000L) paid else paid * LATE_REFUND_SHARE
 }
 
+/**
+ * After the shop approves, a student pays either everything at once or a [DOWNPAYMENT_SHARE] downpayment,
+ * with the balance paid later in the app or in cash at the counter. A booking is completed only once fully paid.
+ */
+object PaymentPolicy {
+    const val DOWNPAYMENT_SHARE = 0.5
+
+    fun downpayment(total: Double): Double = Math.round(total * DOWNPAYMENT_SHARE * 100) / 100.0
+}
+
+/** Where a booking stands money-wise. */
+enum class PaymentState { FREE, UNPAID, PARTIAL, PAID, REFUNDED }
+
+/** Money currently held for [reservationId]: successful payments only (refunded ones no longer count). */
+fun List<Payment>.paidFor(reservationId: String): Double =
+    filter { it.reservationId == reservationId && it.status == "SUCCESS" }.sumOf { it.amount }
+
+fun List<Payment>.balanceFor(reservation: Reservation): Double =
+    (reservation.billTotal - paidFor(reservation.id)).coerceAtLeast(0.0)
+
+fun List<Payment>.stateFor(reservation: Reservation): PaymentState {
+    val mine = filter { it.reservationId == reservation.id }
+    val paid = paidFor(reservation.id)
+    return when {
+        reservation.billTotal <= 0.0 -> PaymentState.FREE
+        mine.isNotEmpty() && mine.all { it.status != "SUCCESS" } -> PaymentState.REFUNDED
+        paid <= 0.0 -> PaymentState.UNPAID
+        paid + 0.005 < reservation.billTotal -> PaymentState.PARTIAL
+        else -> PaymentState.PAID
+    }
+}
+
 /** Hourly booking window: the first bookable hour and the closing hour (24h clock). */
 object BookingHours {
     const val OPEN = 8
@@ -152,11 +184,12 @@ fun peso(amount: Double): String = when {
 /** Seats free at the quietest and busiest hours of [date]; most == 0 means the day is fully booked. */
 data class DaySeats(val most: Int, val fewest: Int)
 
-fun List<Reservation>.daySeats(placeId: String, area: StudyArea, date: String): DaySeats {
-    val perHour = BookingHours.starts.map { seatsLeftAt(placeId, area, date, it) }
-    return DaySeats(most = perHour.max(), fewest = perHour.min())
+/** [starts] are the bookable hours that day (from the place's schedule); a closed day has none and no seats. */
+fun List<Reservation>.daySeats(placeId: String, area: StudyArea, date: String, starts: IntRange = BookingHours.starts): DaySeats {
+    val perHour = starts.map { seatsLeftAt(placeId, area, date, it) }
+    return DaySeats(most = perHour.maxOrNull() ?: 0, fewest = perHour.minOrNull() ?: 0)
 }
 
-/** How many hours still have at least one free seat; 0 means the day is fully booked. */
-fun List<Reservation>.openHours(placeId: String, area: StudyArea, date: String): Int =
-    BookingHours.starts.count { seatsLeftAt(placeId, area, date, it) > 0 }
+/** How many hours still have at least one free seat; 0 means the day is fully booked (or closed). */
+fun List<Reservation>.openHours(placeId: String, area: StudyArea, date: String, starts: IntRange = BookingHours.starts): Int =
+    starts.count { seatsLeftAt(placeId, area, date, it) > 0 }

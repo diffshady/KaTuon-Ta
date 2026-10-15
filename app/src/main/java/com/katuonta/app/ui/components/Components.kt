@@ -16,13 +16,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -116,14 +125,18 @@ fun HubScaffold(
                     },
                     navigationIcon = {
                         if (onBack != null) {
-                            TextButton(onClick = onBack) {
-                                Text("‹ Back", color = BlueMid, fontWeight = FontWeight.SemiBold)
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Ink)
                             }
                         }
                     },
                     actions = {
                         if (onLogout != null) {
-                            TextButton(onClick = onLogout) { Text("Log out", color = MutedInk) }
+                            TextButton(onClick = onLogout) {
+                                Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, tint = MutedInk, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Log out", color = MutedInk)
+                            }
                         }
                     },
                     colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
@@ -261,7 +274,7 @@ fun SecondaryAction(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, color = tone.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Text(text, color = tone.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
 }
 
@@ -285,7 +298,11 @@ fun Pill(text: String, tone: Tone = Tone.Brand) {
             .padding(horizontal = 12.dp, vertical = 4.dp),
         fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
-        color = tone.ink
+        color = tone.ink,
+        // Pills never wrap; long text ends in "…" instead of breaking letter by letter.
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis
     )
 }
 
@@ -302,30 +319,17 @@ fun StatusPill(status: PlaceStatus) {
 @Composable
 fun ReservationPill(status: ReservationStatus) {
     when (status) {
-        ReservationStatus.PENDING -> Pill("Pending", Tone.Warning)
-        ReservationStatus.ACCEPTED -> Pill("Accepted", Tone.Success)
+        ReservationStatus.PENDING -> Pill("Awaiting approval", Tone.Warning)
+        ReservationStatus.ACCEPTED -> Pill("Approved", Tone.Success)
         ReservationStatus.REJECTED -> Pill("Rejected", Tone.Danger)
         ReservationStatus.COMPLETED -> Pill("Completed", Tone.Brand)
         ReservationStatus.CANCELLED -> Pill("Cancelled", Tone.Neutral)
     }
 }
 
-@Composable
-fun EmojiBadge(emoji: String, size: Int = 52) {
-    Box(
-        modifier = Modifier
-            .size(size.dp)
-            .clip(RoundedCornerShape((size * 0.3f).dp))
-            .background(Brush.linearGradient(listOf(BlueStart.copy(alpha = 0.22f), PurpleEnd.copy(alpha = 0.22f)))),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(emoji, fontSize = (size / 2).sp)
-    }
-}
-
 /** Tappable dashboard row: icon, title, supporting text, optional count badge and a chevron. */
 @Composable
-fun NavTile(emoji: String, title: String, subtitle: String, badge: String? = null, onClick: () -> Unit) {
+fun NavTile(icon: ImageVector, title: String, subtitle: String, badge: String? = null, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -336,7 +340,7 @@ fun NavTile(emoji: String, title: String, subtitle: String, badge: String? = nul
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        EmojiBadge(emoji, 46)
+        IconBadge(icon, 46)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Ink)
@@ -355,22 +359,52 @@ fun NavTile(emoji: String, title: String, subtitle: String, badge: String? = nul
             )
             Spacer(Modifier.width(8.dp))
         }
-        Text("›", color = MutedInk, fontSize = 24.sp)
+        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = MutedInk)
     }
 }
 
-/** Single metric for dashboard grids. */
+/** One number on a dashboard: value, short label and an outlined icon. */
+data class Stat(val value: String, val label: String, val icon: ImageVector)
+
+/**
+ * Dashboard numbers in an even two-column grid. Tiles in a row share the same height, labels stay on one line,
+ * and an odd last tile spans the full width so rows never look lopsided.
+ */
 @Composable
-fun StatTile(value: String, label: String, modifier: Modifier = Modifier, tone: Tone = Tone.Brand) {
+fun StatGrid(stats: List<Stat>) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        stats.chunked(2).forEach { row ->
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                row.forEach { StatCard(it, Modifier.weight(1f).fillMaxHeight()) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatCard(stat: Stat, modifier: Modifier) {
     Column(
         modifier
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(CardWhite)
-            .border(1.dp, Hairline, RoundedCornerShape(20.dp))
-            .padding(14.dp)
+            .border(1.dp, Hairline, RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(value, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = tone.ink)
-        Text(label, fontSize = 13.sp, color = MutedInk)
+        Box(
+            Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(BrandTint),
+            contentAlignment = Alignment.Center
+        ) {
+            // One calm colour for every stat: the label says what it is, colour doesn't need to.
+            Icon(stat.icon, contentDescription = null, tint = BlueMid, modifier = Modifier.size(19.dp))
+        }
+        Column {
+            Text(stat.value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            Text(stat.label, fontSize = 13.sp, color = MutedInk, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -391,7 +425,12 @@ fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, supp
 
 /** Pill-shaped single-choice selector. */
 @Composable
-fun SegmentedToggle(options: List<String>, selected: String, onSelect: (String) -> Unit) {
+fun SegmentedToggle(
+    options: List<String>,
+    selected: String,
+    icons: Map<String, ImageVector> = emptyMap(),
+    onSelect: (String) -> Unit
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -407,15 +446,25 @@ fun SegmentedToggle(options: List<String>, selected: String, onSelect: (String) 
                     .clip(RoundedCornerShape(14.dp))
                     .then(if (active) Modifier.background(BrandGradient) else Modifier)
                     .clickable { onSelect(option) }
-                    .padding(vertical = 10.dp),
+                    .padding(vertical = 10.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    option,
-                    color = if (active) Color.White else MutedInk,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    fontSize = 14.sp
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    icons[option]?.let {
+                        Icon(it, contentDescription = null, tint = if (active) Color.White else MutedInk, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        option,
+                        color = if (active) Color.White else MutedInk,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = if (options.size > 2) 13.sp else 14.sp,
+                        // Tabs never wrap onto a second line.
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -442,14 +491,14 @@ fun HubDivider(modifier: Modifier = Modifier, vertical: Dp = 4.dp) {
 }
 
 @Composable
-fun EmptyState(emoji: String, title: String, subtitle: String) {
+fun EmptyState(icon: ImageVector, title: String, subtitle: String) {
     Column(
         Modifier
             .fillMaxWidth()
             .padding(vertical = 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        EmojiBadge(emoji, 72)
+        IconBadge(icon, 72)
         Spacer(Modifier.size(14.dp))
         Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Ink)
         Text(subtitle, color = MutedInk, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
@@ -466,13 +515,14 @@ fun AmenityChips(items: List<String>) {
 
 @Composable
 fun PlaceHeader(place: StudyPlace) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        EmojiBadge(place.logoEmoji, 60)
+    Row(verticalAlignment = Alignment.Top) {
+        IconBadge(place.icon, 52, place.logoPhoto)
         Spacer(Modifier.width(14.dp))
-        Column {
-            Text(place.name, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ink)
-            Text("${place.type} · ${place.neighborhood}", fontSize = 14.sp, color = MutedInk)
-            Text(place.address, fontSize = 13.sp, color = MutedInk)
+        Column(Modifier.weight(1f)) {
+            Text(place.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink, lineHeight = 22.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(place.type, fontSize = 13.sp, color = MutedInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // The address already includes the area, so it isn't repeated next to the type.
+            Text(place.address, fontSize = 13.sp, color = MutedInk, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

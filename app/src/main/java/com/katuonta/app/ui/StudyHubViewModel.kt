@@ -7,6 +7,9 @@ import com.katuonta.app.data.ContentReport
 import com.katuonta.app.data.ForbiddenActionException
 import com.katuonta.app.data.MenuItem
 import com.katuonta.app.data.PlaceStatus
+import com.katuonta.app.data.OwnerApplication
+import com.katuonta.app.data.PlaceService
+import com.katuonta.app.data.WeeklySchedule
 import com.katuonta.app.data.Promotion
 import com.katuonta.app.data.ReservationStatus
 import com.katuonta.app.data.Review
@@ -16,6 +19,7 @@ import com.katuonta.app.data.StudyHubRepository
 import com.katuonta.app.data.StudyPlace
 import com.katuonta.app.data.TableType
 import com.katuonta.app.data.peso
+import com.katuonta.app.data.balanceFor
 import com.katuonta.app.data.UserAccount
 import com.katuonta.app.data.UserRole
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,24 +82,38 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
             .onFailure { _message.value = it.message }
     }
 
-    fun registerShop(
-        ownerName: String,
-        email: String,
-        password: String,
-        placeName: String,
-        type: String,
-        address: String
-    ) {
-        if (password.length < 6) {
-            _message.value = "Password must be at least 6 characters."
-            return
-        }
-        repository.registerStudyPlace(ownerName, email, password, placeName, type, address)
+    fun registerShop(application: OwnerApplication) {
+        repository.registerStudyPlace(application)
             .onSuccess {
                 enter(it)
-                _message.value = "Listing submitted. Super Admin must approve it before students can see it."
+                _message.value = "Application submitted. A Super Admin will review your permit before students can see your listing."
             }
             .onFailure { _message.value = it.message }
+    }
+
+    fun resubmitRegistration(placeId: String, permitNumber: String, permitPhoto: String?) {
+        val actor = requireActor() ?: return
+        repository.resubmitRegistration(actor, placeId, permitNumber, permitPhoto)
+            .onSuccess { _message.value = "Application resubmitted for review." }
+            .onFailure { showError(it) }
+    }
+
+    fun saveService(placeId: String, service: PlaceService) {
+        runCatching { repository.upsertService(requireActor() ?: return, placeId, service) }
+            .onSuccess { _message.value = "Service saved." }
+            .onFailure { showError(it) }
+    }
+
+    fun deleteService(placeId: String, serviceId: String) {
+        runCatching { repository.deleteService(requireActor() ?: return, placeId, serviceId) }
+            .onSuccess { _message.value = "Service removed." }
+            .onFailure { showError(it) }
+    }
+
+    fun saveSchedule(placeId: String, schedule: WeeklySchedule) {
+        runCatching { repository.updateSchedule(requireActor() ?: return, placeId, schedule) }
+            .onSuccess { _message.value = "Schedule saved. Students can only book during these hours." }
+            .onFailure { showError(it) }
     }
 
     fun changePassword(currentPassword: String, newPassword: String, confirmPassword: String) {
@@ -190,9 +208,63 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
             .onFailure { showError(it) }
     }
 
-    fun setReservationStatus(id: String, status: ReservationStatus) {
-        runCatching { repository.updateReservationStatus(requireActor() ?: return, id, status) }
-            .onSuccess { _message.value = "Reservation ${status.name.lowercase()}." }
+    fun setReservationStatus(id: String, status: ReservationStatus, note: String = "") {
+        runCatching { repository.updateReservationStatus(requireActor() ?: return, id, status, note) }
+            .onSuccess {
+                _message.value = when (status) {
+                    ReservationStatus.ACCEPTED -> "Booking approved. The student can now pay."
+                    ReservationStatus.REJECTED -> "Booking rejected. Any payment was refunded."
+                    ReservationStatus.CANCELLED -> "Booking cancelled. The student was refunded in full."
+                    ReservationStatus.COMPLETED -> "Booking marked completed."
+                    ReservationStatus.PENDING -> "Booking updated."
+                }
+            }
+            .onFailure { showError(it) }
+    }
+
+    fun checkInWalkIn(placeId: String, name: String, party: Int, areaName: String, tableTypeId: String, hours: Int) {
+        val actor = requireActor() ?: return
+        repository.checkInWalkIn(actor, placeId, name, party, areaName, tableTypeId, hours)
+            .onSuccess { _message.value = "${it.studentName} checked in · ${it.timeSlot}." }
+            .onFailure { showError(it) }
+    }
+
+    fun checkIn(id: String) {
+        val actor = requireActor() ?: return
+        repository.checkIn(actor, id).onSuccess { _message.value = "Checked in." }.onFailure { showError(it) }
+    }
+
+    fun extendStay(id: String) {
+        val actor = requireActor() ?: return
+        repository.extendStay(actor, id).onSuccess { _message.value = "Extended by 1 hour." }.onFailure { showError(it) }
+    }
+
+    fun addBillItem(id: String, name: String, price: Double, qty: Int, kind: String) {
+        val actor = requireActor() ?: return
+        repository.addBillItem(actor, id, name, price, qty, kind).onFailure { showError(it) }
+    }
+
+    fun removeBillItem(id: String, itemId: String) {
+        val actor = requireActor() ?: return
+        repository.removeBillItem(actor, id, itemId).onFailure { showError(it) }
+    }
+
+    /** Takes whatever is still owed in [method] (if anything), then closes the bill. */
+    fun settleAndCheckOut(id: String, method: String) {
+        val actor = requireActor() ?: return
+        val rsv = repository.state.value.reservations.find { it.id == id } ?: return
+        val due = repository.state.value.payments.balanceFor(rsv)
+        val paid = if (due > 0) repository.collectPayment(actor, id, method) else Result.success(null)
+        paid.onFailure { showError(it); return }
+        repository.checkOut(actor, id)
+            .onSuccess { _message.value = if (due > 0) "${peso(due)} received. Checked out." else "Checked out." }
+            .onFailure { showError(it) }
+    }
+
+    fun recordCounterPayment(id: String) {
+        val actor = requireActor() ?: return
+        repository.recordCounterPayment(actor, id)
+            .onSuccess { _message.value = "${peso(it.amount)} cash payment recorded." }
             .onFailure { showError(it) }
     }
 
@@ -260,9 +332,16 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
             .onFailure { showError(it) }
     }
 
-    fun setPlaceStatus(placeId: String, status: PlaceStatus) {
-        runCatching { repository.setPlaceStatus(requireActor() ?: return, placeId, status) }
-            .onSuccess { _message.value = "Listing ${status.name.lowercase()}." }
+    fun setPlaceStatus(placeId: String, status: PlaceStatus, note: String = "") {
+        runCatching { repository.setPlaceStatus(requireActor() ?: return, placeId, status, note) }
+            .onSuccess {
+                _message.value = when (status) {
+                    PlaceStatus.APPROVED -> "Listing approved. It's now visible to students."
+                    PlaceStatus.REJECTED -> "Application rejected. The owner will see your reason."
+                    PlaceStatus.DISABLED -> "Listing disabled."
+                    PlaceStatus.PENDING -> "Listing set to pending."
+                }
+            }
             .onFailure { showError(it) }
     }
 

@@ -52,13 +52,14 @@ import com.katuonta.app.ui.components.SoftStudioBackdrop
 import com.katuonta.app.ui.components.StudyHubMark
 import com.katuonta.app.ui.components.hubFieldColors
 import com.katuonta.app.ui.theme.BlueMid
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import com.katuonta.app.ui.theme.Ink
 import com.katuonta.app.ui.theme.MutedInk
 import kotlinx.coroutines.launch
 
 /** Shared frame for the sign-in and register screens: backdrop, back link, logo and heading. */
 @Composable
-private fun AuthFrame(
+internal fun AuthFrame(
     title: String,
     subtitle: String,
     snackbar: SnackbarHostState,
@@ -78,7 +79,9 @@ private fun AuthFrame(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(Modifier.fillMaxWidth()) {
-                TextButton(onClick = onBack) { Text("‹ Back", color = BlueMid, fontWeight = FontWeight.SemiBold) }
+                androidx.compose.material3.IconButton(onClick = onBack) {
+                    androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Ink)
+                }
             }
             Spacer(Modifier.height(8.dp))
             StudyHubMark(60.dp)
@@ -163,7 +166,7 @@ fun LoginScreen(
 }
 
 /** Only flag the email once a domain has been typed, so the field doesn't nag on every keystroke. */
-private fun emailHint(email: String): String? =
+internal fun emailHint(email: String): String? =
     if (email.contains('@') && email.substringAfter('@').contains('.')) EmailRules.problem(email) else null
 
 @Composable
@@ -171,7 +174,8 @@ fun RegisterScreen(
     snackbar: SnackbarHostState,
     onBack: () -> Unit,
     onStudent: (String, String, String) -> Unit,
-    onShop: (String, String, String, String, String, String) -> Unit,
+    onShop: (com.katuonta.app.data.OwnerApplication) -> Unit,
+    takenEmails: List<String> = emptyList(),
     initialAsShop: Boolean = false
 ) {
     var asShop by rememberSaveable { mutableStateOf(initialAsShop) }
@@ -179,9 +183,6 @@ fun RegisterScreen(
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var confirmPassword by rememberSaveable { mutableStateOf("") }
-    var placeName by rememberSaveable { mutableStateOf("") }
-    var type by rememberSaveable { mutableStateOf("Coffee Shop") }
-    var address by rememberSaveable { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val passwordsMatch = {
         (password == confirmPassword).also { ok ->
@@ -201,29 +202,16 @@ fun RegisterScreen(
             onSelect = { asShop = it == "Store Owner" }
         )
         Spacer(Modifier.height(16.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            SectionCard("Your account") {
-                HubField(name, { name = it }, if (asShop) "Owner name" else "Full name")
-                HubField(email, { email = it }, "Email", keyboardType = KeyboardType.Email, error = emailHint(email))
-                HubField(password, { password = it }, "Password (min 6 characters)", password = true)
-                HubField(confirmPassword, { confirmPassword = it }, "Confirm password", password = true)
-            }
-            if (asShop) {
-                SectionCard("Your establishment") {
-                    Text(
-                        "Your Shop Admin account is linked to this study place only. A Super Admin must approve the listing before students can see it.",
-                        fontSize = 13.sp,
-                        color = MutedInk,
-                        lineHeight = 18.sp
-                    )
-                    HubField(placeName, { placeName = it }, "Study place name")
-                    HubField(type, { type = it }, "Type (cafe, library, coworking)")
-                    HubField(address, { address = it }, "Address")
+        if (asShop) {
+            OwnerRegistration(takenEmails = takenEmails, onSubmit = onShop)
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                SectionCard("Your account") {
+                    HubField(name, { name = it }, "Full name")
+                    HubField(email, { email = it }, "Email", keyboardType = KeyboardType.Email, error = emailHint(email))
+                    HubField(password, { password = it }, "Password (min 6 characters)", password = true)
+                    HubField(confirmPassword, { confirmPassword = it }, "Confirm password", password = true)
                 }
-                PrimaryAction("Submit listing") {
-                    if (passwordsMatch()) onShop(name, email, password, placeName, type, address)
-                }
-            } else {
                 PrimaryAction("Create student account") {
                     if (passwordsMatch()) onStudent(name, email, password)
                 }
