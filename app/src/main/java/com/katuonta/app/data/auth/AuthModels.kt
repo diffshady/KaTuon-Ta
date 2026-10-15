@@ -21,12 +21,17 @@ data class SignedIn(val profile: UserProfile, val emailVerified: Boolean)
 /** Returned (as a failure) by [AuthBackend.sendPasswordReset] when no account has that email. */
 class UserNotFoundException : Exception("No account with that email.")
 
+/** The account has no Firestore profile (e.g. a seeded demo user). */
+class ProfileNotFoundException : Exception("Account not found.")
+
 interface AuthBackend {
     suspend fun signIn(email: String, password: String): Result<AuthUser>
     suspend fun signUp(email: String, password: String): Result<AuthUser>
 
     /** Creates another user without changing who is signed in; returns the new uid. */
     suspend fun createUserOnSecondaryApp(email: String, password: String): Result<String>
+    /** Removes a user made by [createUserOnSecondaryApp] (used when the follow-up steps fail). */
+    suspend fun deleteCreatedUser(email: String, password: String): Result<Unit>
     suspend fun sendVerificationEmail(): Result<Unit>
     suspend fun reload(): Result<AuthUser?>
     suspend fun sendPasswordReset(email: String): Result<Unit>

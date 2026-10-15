@@ -30,6 +30,12 @@ class FirebaseAuthBackend(private val context: Context) : AuthBackend {
         uid
     }
 
+    override suspend fun deleteCreatedUser(email: String, password: String): Result<Unit> = runCatching {
+        val secondaryAuth = FirebaseAuth.getInstance(FirebaseApp.getInstance(SECONDARY))
+        secondaryAuth.signInWithEmailAndPassword(email, password).await().user!!.delete().await()
+        secondaryAuth.signOut()
+    }
+
     override suspend fun sendVerificationEmail(): Result<Unit> = runCatching {
         auth.currentUser!!.sendEmailVerification().await()
         Unit
@@ -57,9 +63,12 @@ class FirebaseAuthBackend(private val context: Context) : AuthBackend {
         Unit
     }
 
-    override fun currentUser(): AuthUser? = auth.currentUser?.toAuthUser()
+    // Firebase isn't initialised when google-services.json is missing; treat that as "nobody signed in".
+    override fun currentUser(): AuthUser? = runCatching { auth.currentUser?.toAuthUser() }.getOrNull()
 
-    override fun signOut() = auth.signOut()
+    override fun signOut() {
+        runCatching { auth.signOut() }
+    }
 
     private companion object {
         const val SECONDARY = "secondary"

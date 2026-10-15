@@ -19,7 +19,12 @@ class AuthService(
     suspend fun signIn(email: String, password: String): Result<SignedIn> {
         val user = backend.signIn(EmailRules.normalize(email), password).getOrNull()
             ?: return Result.failure(IllegalArgumentException(INVALID_LOGIN))
-        val profile = profiles.get(user.uid).getOrNull()
+        val fetched = profiles.get(user.uid)
+        if (fetched.isFailure) {
+            backend.signOut()
+            return Result.failure(IllegalStateException(SERVER_UNREACHABLE))
+        }
+        val profile = fetched.getOrNull()
         if (profile == null) {
             backend.signOut()
             return Result.failure(IllegalStateException("This account isn't set up yet. Please contact the Super Admin."))
@@ -55,10 +60,17 @@ class AuthService(
         val address = EmailRules.normalize(email)
         val temp = tempPassword()
         val uid = backend.createUserOnSecondaryApp(address, temp).getOrElse { return Result.failure(it) }
+        // If a later step fails, remove the new user again so the Super Admin can simply retry with the same email.
         this.email.send(address, "Your KaTuon Ta temporary password", tempPasswordMail(name, temp))
-            .getOrElse { return Result.failure(IllegalStateException("Couldn't send the email: ${it.message}")) }
+            .getOrElse {
+                backend.deleteCreatedUser(address, temp)
+                return Result.failure(IllegalStateException("Couldn't send the email: ${it.message}"))
+            }
         val profile = UserProfile(uid, name.trim(), address, UserRole.SHOP_ADMIN, studyPlaceId, mustChangePassword = true)
-        profiles.save(profile).getOrElse { return Result.failure(it) }
+        profiles.save(profile).getOrElse {
+            backend.deleteCreatedUser(address, temp)
+            return Result.failure(it)
+        }
         return Result.success(profile)
     }
 
@@ -113,15 +125,20 @@ class AuthService(
         if (actor.role != UserRole.SUPER_ADMIN || actor.disabled) {
             return Result.failure(ForbiddenActionException("Only the Super Admin can perform this action."))
         }
-        val profile = profiles.get(uid).getOrNull()
-            ?: return Result.failure(IllegalArgumentException("Account not found."))
+        val profile = profiles.get(uid).getOrElse { return Result.failure(it) }
+            ?: return Result.failure(ProfileNotFoundException())
         return profiles.save(profile.copy(disabled = disabled))
     }
 
-    /** The saved Firebase session as a [SignedIn], or null (and signed out) if it can't be used any more. */
+    /**
+     * The saved Firebase session as a [SignedIn]. Null if there is none, or if the profile is missing or disabled
+     * (then the user is signed out). If the profile can't be fetched (offline), the session is kept for next time.
+     */
     suspend fun restoreSession(): SignedIn? {
         val user = backend.reload().getOrNull() ?: backend.currentUser() ?: return null
-        val profile = profiles.get(user.uid).getOrNull()
+        val fetched = profiles.get(user.uid)
+        if (fetched.isFailure) return null
+        val profile = fetched.getOrNull()
         if (profile == null || profile.disabled) {
             backend.signOut()
             return null
@@ -141,6 +158,7 @@ class AuthService(
 
     companion object {
         const val INVALID_LOGIN = "Invalid email or password."
+        const val SERVER_UNREACHABLE = "Couldn't reach the server. Check your connection and try again."
     }
 }
 

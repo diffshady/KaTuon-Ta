@@ -38,6 +38,11 @@ class FakeAuthBackend : AuthBackend {
         return Result.success(add(email, password, verified = false))
     }
 
+    override suspend fun deleteCreatedUser(email: String, password: String): Result<Unit> {
+        accounts.remove(email)
+        return Result.success(Unit)
+    }
+
     override suspend fun sendVerificationEmail(): Result<Unit> {
         verificationsSent++
         return Result.success(Unit)
@@ -69,7 +74,9 @@ class FakeProfileStore : ProfileStore {
     val profiles = mutableMapOf<String, UserProfile>()
     val otps = mutableMapOf<String, OtpRecord>()
 
-    override suspend fun get(uid: String) = Result.success(profiles[uid])
+    var failGet = false
+    override suspend fun get(uid: String): Result<UserProfile?> =
+        if (failGet) Result.failure(Exception("offline")) else Result.success(profiles[uid])
 
     override suspend fun save(profile: UserProfile): Result<Unit> {
         profiles[profile.uid] = profile

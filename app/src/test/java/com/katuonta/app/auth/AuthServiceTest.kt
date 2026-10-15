@@ -118,6 +118,48 @@ class AuthServiceTest {
     }
 
     @Test
+    fun createShopAdmin_email_failure_removes_new_user_so_retry_works() = runBlocking {
+        mail.fail = true
+        assertTrue(service.createShopAdmin(superAdmin, "Owner One", "o@gmail.com", "place1").isFailure)
+        assertTrue(backend.accounts.isEmpty())
+        mail.fail = false
+        assertTrue(service.createShopAdmin(superAdmin, "Owner One", "o@gmail.com", "place1").isSuccess)
+    }
+
+    @Test
+    fun signIn_profile_fetch_failure_says_try_again_and_signs_out() = runBlocking {
+        seedUser("a@gmail.com")
+        store.failGet = true
+        val msg = service.signIn("a@gmail.com", "password1").exceptionOrNull()?.message
+        assertTrue(msg!!.contains("try again", ignoreCase = true))
+        assertNull(backend.signedIn)
+    }
+
+    @Test
+    fun restoreSession_keeps_firebase_session_when_profile_fetch_fails() = runBlocking {
+        seedUser("a@gmail.com")
+        backend.signedIn = "a@gmail.com"
+        store.failGet = true
+        assertNull(service.restoreSession())
+        assertEquals("a@gmail.com", backend.signedIn)
+    }
+
+    @Test
+    fun setDisabled_on_account_without_profile_fails_with_ProfileNotFound() = runBlocking {
+        val r = service.setDisabled(superAdmin, "nobody", true)
+        assertTrue(r.exceptionOrNull() is ProfileNotFoundException)
+    }
+
+    @Test
+    fun setDisabled_propagates_fetch_failure() = runBlocking {
+        val uid = seedUser("a@gmail.com")
+        store.failGet = true
+        val r = service.setDisabled(superAdmin, uid, true)
+        assertTrue(r.isFailure)
+        assertFalse(r.exceptionOrNull() is ProfileNotFoundException)
+    }
+
+    @Test
     fun forgotPassword_unknown_email_still_succeeds() = runBlocking {
         assertTrue(service.forgotPassword("ghost@gmail.com").isSuccess)
         seedUser("real@gmail.com")

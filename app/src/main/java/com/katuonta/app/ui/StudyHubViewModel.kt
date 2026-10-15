@@ -15,6 +15,7 @@ import com.katuonta.app.data.Promotion
 import com.katuonta.app.data.ReservationStatus
 import com.katuonta.app.data.Review
 import com.katuonta.app.data.auth.AuthService
+import com.katuonta.app.data.auth.ProfileNotFoundException
 import com.katuonta.app.data.auth.SignedIn
 import com.katuonta.app.data.auth.UserProfile
 import com.katuonta.app.data.StudyArea
@@ -57,7 +58,7 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
     private val backStack = ArrayDeque<Screen>()
 
     init {
-        viewModelScope.launch { auth.restoreSession()?.let(::enter) }
+        viewModelScope.launch { runCatching { auth.restoreSession() }.getOrNull()?.let(::enter) }
     }
 
     fun goTo(screen: Screen) {
@@ -435,14 +436,19 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
 
     fun setUserEnabled(userId: String, enabled: Boolean) {
         val actor = requireActor() ?: return
-        runCatching { repository.setUserEnabled(actor, userId, enabled) }
-            .onSuccess {
-                _message.value = if (enabled) "Account enabled." else "Account disabled."
-                // Also block (or allow) sign-in itself. Seeded demo users have no Firebase profile, so a miss is fine.
-                val admin = profile ?: return
-                viewModelScope.launch { auth.setDisabled(admin, userId, !enabled) }
+        val admin = profile ?: return
+        launchOnce {
+            // Block (or allow) sign-in itself first; only then change the local copy and say it worked.
+            // Seeded demo users have no Firebase profile, so for them only the local copy changes.
+            val remote = auth.setDisabled(admin, userId, !enabled)
+            if (remote.isFailure && remote.exceptionOrNull() !is ProfileNotFoundException) {
+                showError(remote.exceptionOrNull()!!)
+                return@launchOnce
             }
-            .onFailure { showError(it) }
+            runCatching { repository.setUserEnabled(actor, userId, enabled) }
+                .onSuccess { _message.value = if (enabled) "Account enabled." else "Account disabled." }
+                .onFailure { showError(it) }
+        }
     }
 
     fun createShopAdmin(name: String, email: String, placeId: String) {
