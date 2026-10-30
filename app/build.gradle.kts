@@ -7,9 +7,11 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// Shared emailjs.properties (committed) first, then local.properties overrides.
 val localProps = Properties().apply {
-    val f = rootProject.file("local.properties")
-    if (f.exists()) f.inputStream().use { load(it) }
+    for (f in listOf(file("../emailjs.properties"), rootProject.file("local.properties"))) {
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -25,7 +27,7 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // EmailJS keys live in local.properties (git-ignored), never in source.
+        // EmailJS keys come from emailjs.properties / local.properties, never from source.
         for (key in listOf("serviceId", "templateId", "publicKey")) {
             val value = localProps.getProperty("emailjs.$key") ?: ""
             buildConfigField("String", "EMAILJS_${key.uppercase()}", "\"$value\"")
