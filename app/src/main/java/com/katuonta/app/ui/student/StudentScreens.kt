@@ -3,6 +3,9 @@ package com.katuonta.app.ui.student
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.katuonta.app.ui.components.IconBadge
 import com.katuonta.app.ui.components.IconText
@@ -165,6 +168,8 @@ fun PlaceDetailScreen(
     onToggleFavorite: () -> Unit,
     onBook: (BookingRequest) -> Unit,
     onReview: (Int, String) -> Unit,
+    onEditReview: (reviewId: String, rating: Int, comment: String) -> Unit,
+    onDeleteReview: (reviewId: String) -> Unit,
     onReport: (String) -> Unit
 ) {
     var date by rememberSaveable { mutableStateOf("") }
@@ -274,15 +279,20 @@ fun PlaceDetailScreen(
                                     fontSize = 13.sp,
                                     color = DangerInk
                                 )
-                            else -> HourPicker(
+                            else -> TimeRangePicker(
                                 starts = startsOn(date),
+                                closeHour = closeOn(date),
                                 seatsLeftAt = { h -> reservations.seatsLeftAt(place.id, selectedArea, date, h) },
                                 start = startHour,
                                 hours = if (startHour >= 0) hours else 1,
-                                onPick = { h ->
+                                onStart = { h ->
                                     startHour = h
-                                    hours = hours.coerceAtMost(closeOn(date) - h)
-                                }
+                                    // Keep the stay inside opening hours and clear of any fully booked hour.
+                                    var fit = hours.coerceAtMost(closeOn(date) - h).coerceAtLeast(1)
+                                    while (fit > 1 && (h + 1 until h + fit).any { reservations.seatsLeftAt(place.id, selectedArea, date, it) == 0 }) fit--
+                                    hours = fit
+                                },
+                                onHours = { hours = it }
                             )
                         }
                     }
@@ -409,6 +419,9 @@ fun PlaceDetailScreen(
                                 StarRow(review.rating, 15)
                             }
                             Text(review.comment, color = Ink, fontSize = 14.sp)
+                            if (review.studentId == user.id) {
+                                OwnReviewActions(review, { r, c -> onEditReview(review.id, r, c) }, { onDeleteReview(review.id) })
+                            }
                             review.shopReply?.let {
                                 Text(
                                     "Shop reply: $it",
@@ -631,65 +644,96 @@ private fun openInMaps(context: Context, place: StudyPlace) {
         }
     }
 }
-
 /**
- * Time tiles like the mockup: "8AM–9AM / Available" in green, "Booked" in grey. The chosen start hour is
- * filled with the brand gradient and the rest of the stay is outlined, so the whole block is visible.
+ * "From" and "Until" time selectors: pick the start and the end of the stay from two drop-downs instead of
+ * tapping hours one by one. Hours with no seats left can't be started from, and the end can't run past the
+ * shop's closing time or over a fully booked hour.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HourPicker(starts: IntRange, seatsLeftAt: (Int) -> Int, start: Int, hours: Int, onPick: (Int) -> Unit) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        maxItemsInEachRow = 3
-    ) {
-        starts.forEach { h ->
-            val booked = seatsLeftAt(h) == 0
-            val isStart = h == start
-            val inStay = start >= 0 && h > start && h < start + hours
-            val shape = RoundedCornerShape(14.dp)
-            Column(
-                Modifier
-                    .weight(1f)
-                    .clip(shape)
-                    .then(
-                        when {
-                            isStart -> Modifier.background(BrandGradient)
-                            booked && inStay -> Modifier.background(DangerTint).border(2.dp, DangerInk, shape)
-                            booked -> Modifier.background(NeutralTint)
-                            inStay -> Modifier.background(BrandTint).border(1.5.dp, BlueMid, shape)
-                            else -> Modifier.background(SuccessTint).border(1.dp, SuccessInk.copy(alpha = 0.35f), shape)
-                        }
-                    )
-                    .clickable(enabled = !booked) { onPick(h) }
-                    .padding(vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    "${compactHour(h)}–${compactHour(h + 1)}",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = when {
-                        isStart -> Color.White
-                        booked -> MutedInk
-                        inStay -> BlueMid
-                        else -> Ink
-                    }
-                )
-                Text(
-                    when {
-                        isStart -> "Selected"
-                        booked -> "Booked"
-                        inStay -> "Included"
-                        else -> "Available"
-                    },
-                    fontSize = 12.sp,
-                    color = when {
-                        isStart -> Color.White
-                        booked -> MutedInk
-                        inStay -> BlueMid
-                        else -> SuccessInk
+private fun TimeRangePicker(
+    starts: IntRange,
+    closeHour: Int,
+    seatsLeftAt: (Int) -> Int,
+    start: Int,
+    hours: Int,
+    onStart: (Int) -> Unit,
+    onHours: (Int) -> Unit
+) {
+    // The latest end time: closing time, or the first fully booked hour after the start.
+    val lastEnd = if (start < 0) closeHour else (start + 1..closeHour).firstOrNull { it < closeHour && seatsLeftAt(it) == 0 } ?: closeHour
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        TimeDropdown(
+            label = "From",
+            value = if (start >= 0) BookingHours.hourLabel(start) else "Select time",
+            options = starts.map { it to (seatsLeftAt(it) > 0) },
+            optionLabel = { h, ok -> BookingHours.hourLabel(h) + if (ok) "" else "  ·  Booked" },
+            onPick = onStart,
+            modifier = Modifier.weight(1f)
+        )
+        TimeDropdown(
+            label = "Until",
+            value = if (start >= 0) BookingHours.hourLabel(start + hours) else "—",
+            options = if (start < 0) emptyList() else (start + 1..closeHour).map { it to (it <= lastEnd) },
+            optionLabel = { h, ok -> BookingHours.hourLabel(h) + if (ok) "" else "  ·  Unavailable" },
+            onPick = { end -> onHours(end - start) },
+            modifier = Modifier.weight(1f)
+        )
+    }
+    val booked = starts.filter { seatsLeftAt(it) == 0 }
+    if (booked.isEmpty()) {
+        Text("Every time slot is open this day.", fontSize = 13.sp, color = SuccessInk)
+    } else {
+        Text(
+            "Fully booked: " + booked.joinToString { "${BookingHours.hourLabel(it)}–${BookingHours.hourLabel(it + 1)}" },
+            fontSize = 13.sp,
+            color = DangerInk
+        )
+    }
+    if (start >= 0) {
+        Text(
+            BookingHours.rangeLabel(start, hours),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = BlueMid
+        )
+    }
+}
+
+@Composable
+private fun TimeDropdown(
+    label: String,
+    value: String,
+    options: List<Pair<Int, Boolean>>,
+    optionLabel: (Int, Boolean) -> String,
+    onPick: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var open by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(16.dp)
+    Box(modifier) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(Color.White)
+                .border(1.dp, Hairline, shape)
+                .clickable(enabled = options.isNotEmpty()) { open = true }
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Text(label, fontSize = 12.sp, color = MutedInk)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(value, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink, modifier = Modifier.weight(1f))
+                Icon(Icons.Rounded.ArrowDropDown, contentDescription = null, tint = MutedInk)
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (hour, ok) ->
+                DropdownMenuItem(
+                    text = { Text(optionLabel(hour, ok), color = if (ok) Ink else MutedInk) },
+                    enabled = ok,
+                    onClick = {
+                        open = false
+                        onPick(hour)
                     }
                 )
             }
@@ -1033,11 +1077,14 @@ fun StudentReservationsScreen(
                             Text("Or pay the balance in cash at the counter when you arrive.", fontSize = 12.sp, color = MutedInk)
                         }
                     }
-                    mine.forEach { PaymentReceipt(it) }
-                    ActivityLog(rsv.history)
+                    // Right under the payment actions so it's easy to find; the receipts and activity log follow.
                     if (cancellable) {
                         CancelBooking(paid = paid.takeIf { it > 0 }, msUntilStart = msUntilStart) { onCancel(rsv.id) }
+                    } else if (rsv.status == ReservationStatus.PENDING || rsv.status == ReservationStatus.ACCEPTED) {
+                        Text("This booking has already started, so it can't be cancelled here. Ask the shop.", fontSize = 12.sp, color = MutedInk)
                     }
+                    mine.forEach { PaymentReceipt(it) }
+                    ActivityLog(rsv.history)
                     if (rsv.isFinished) {
                         ConfirmAction(
                             label = "Remove from my list",
@@ -1114,6 +1161,33 @@ private fun CancelBooking(paid: Double?, msUntilStart: Long, onConfirm: () -> Un
                 onConfirm()
             }
             SecondaryAction("Keep booking", tone = Tone.Neutral) { confirming = false }
+        }
+    }
+}
+
+/** Edit or delete buttons on a review the signed-in student wrote. */
+@Composable
+private fun OwnReviewActions(review: Review, onEdit: (Int, String) -> Unit, onDelete: () -> Unit) {
+    var editing by rememberSaveable(review.id) { mutableStateOf(false) }
+    var rating by rememberSaveable(review.id, review.rating) { mutableIntStateOf(review.rating) }
+    var text by rememberSaveable(review.id, review.comment) { mutableStateOf(review.comment) }
+    if (!editing) {
+        SecondaryAction("Edit my review", modifier = Modifier.fillMaxWidth()) { editing = true }
+        ConfirmAction(
+            label = "Delete my review",
+            question = "Delete this review?",
+            detail = "It is removed for everyone.",
+            confirmLabel = "Delete"
+        ) { onDelete() }
+    } else {
+        StarPicker(rating) { rating = it }
+        HubField(text, { text = it }, "Your feedback", singleLine = false, minLines = 2)
+        ActionRow {
+            SecondaryAction("Save changes", tone = Tone.Success) {
+                onEdit(rating, text)
+                editing = false
+            }
+            SecondaryAction("Cancel", tone = Tone.Neutral) { editing = false }
         }
     }
 }

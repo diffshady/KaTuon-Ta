@@ -74,7 +74,10 @@ private suspend fun importPhoto(context: Context, uri: Uri, maxSide: Int): Strin
 @Composable
 fun LocalPhoto(path: String, contentDescription: String?, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
     val bitmap by produceState<ImageBitmap?>(null, path) {
-        value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(path)?.asImageBitmap() }
+        // A "cloud:" photo is downloaded the first time it is shown.
+        value = withContext(Dispatchers.IO) {
+            com.katuonta.app.data.cloud.CloudPhotos.resolve(path)?.let { BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() }
+        }
     }
     bitmap?.let { Image(it, contentDescription, modifier, contentScale = contentScale) }
 }

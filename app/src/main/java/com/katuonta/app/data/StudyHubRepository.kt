@@ -153,6 +153,11 @@ class StudyHubRepository(
         return Result.success(admin)
     }
 
+    /** Applies data that arrived from the cloud (see CloudSync). */
+    fun mergeRemote(transform: (StudyHubState) -> StudyHubState) {
+        _state.update(transform)
+    }
+
     fun approvedPlaces(): List<StudyPlace> =
         _state.value.places.filter { it.status == PlaceStatus.APPROVED }
 
@@ -307,6 +312,7 @@ class StudyHubRepository(
             throw IllegalArgumentException("Collect the ${peso(balance)} balance before completing this booking.")
         }
         val reason = note.trim()
+        if (status == ReservationStatus.CANCELLED || status == ReservationStatus.REJECTED) dropPendingFor(reservationId)
         val refunded = if (status == ReservationStatus.CANCELLED || status == ReservationStatus.REJECTED) {
             refund(reservationId) { paid -> paid }
         } else 0.0
@@ -339,6 +345,9 @@ class StudyHubRepository(
         val payments = _state.value.payments
         val balance = payments.balanceFor(reservation)
         if (balance <= 0.0) return Result.failure(IllegalArgumentException("This booking is already fully paid."))
+        if (payments.any { it.reservationId == reservationId && it.status == PaymentStatus.PENDING }) {
+            return Result.failure(IllegalArgumentException("A GCash payment is waiting for StudyHub to confirm it."))
+        }
         val payment = Payment(
             id = newId("pay"),
             reservationId = reservationId,
@@ -347,7 +356,9 @@ class StudyHubRepository(
             status = "SUCCESS",
             transactionRef = "${if (method == COUNTER_CASH) "CASH" else "POS"}-${now()}",
             paidAt = BookingDates.stamp(now()),
-            kind = if (payments.paidFor(reservationId) > 0.0) PaymentKind.BALANCE else PaymentKind.FULL
+            kind = if (payments.paidFor(reservationId) > 0.0) PaymentKind.BALANCE else PaymentKind.FULL,
+            studentId = reservation.studentId,
+            studyPlaceId = reservation.studyPlaceId
         )
         _state.update { it.copy(payments = it.payments + payment) }
         updateReservation(reservationId, "${PaymentKind.label(payment.kind)} of ${peso(balance)} paid by ${if (method == COUNTER_CASH) "cash" else method} at the counter") { it }
@@ -517,6 +528,7 @@ class StudyHubRepository(
         if (msUntilStart <= 0) {
             return Result.failure(IllegalArgumentException("This booking has already started."))
         }
+        dropPendingFor(reservationId)
         val refunded = refund(reservationId) { paid -> CancellationPolicy.studentRefund(paid, msUntilStart) }
         updateReservation(reservationId, "Cancelled by you" + if (refunded > 0) " · ${peso(refunded)} refunded" else "") {
             it.copy(status = ReservationStatus.CANCELLED)
@@ -667,11 +679,16 @@ class StudyHubRepository(
         return Result.success(reservation)
     }
 
+    /**
+     * Student reports a GCash payment sent to StudyHub's account, with the reference number from the receipt.
+     * It stays PENDING until the Super Admin confirms it ([confirmPayment]); only then does the booking count as paid.
+     */
     fun payReservation(
         student: UserAccount,
         reservationId: String,
         amount: Double,
-        paymentMethod: String
+        paymentMethod: String,
+        reference: String
     ): Result<Payment> {
         AccessControl.requireEnabled(student)
         val reservation = _state.value.reservations.find { it.id == reservationId }
@@ -691,8 +708,21 @@ class StudyHubRepository(
         if (balance <= 0.0) {
             return Result.failure(IllegalArgumentException("This reservation is already paid."))
         }
+        if (payments.any { it.reservationId == reservationId && it.status == PaymentStatus.PENDING }) {
+            return Result.failure(IllegalArgumentException("Your last payment is still waiting for confirmation."))
+        }
         if (PaymentMethod.entries.none { paymentMethod.startsWith(it.label) }) {
             return Result.failure(IllegalArgumentException("Choose GCash or Maya."))
+        }
+        val ref = reference.filter { !it.isWhitespace() }
+        if (!Regex("[A-Za-z0-9]{8,20}").matches(ref)) {
+            return Result.failure(IllegalArgumentException("Enter the reference number from your GCash receipt (8–20 letters or digits)."))
+        }
+        if (payments.any { it.transactionRef.equals(ref, ignoreCase = true) && it.status != PaymentStatus.REJECTED }) {
+            return Result.failure(IllegalArgumentException("That reference number was already submitted."))
+        }
+        if (!_state.value.platform.configured) {
+            return Result.failure(IllegalArgumentException("Online payments aren't set up yet. Pay at the shop counter."))
         }
         // First payment: everything, or the downpayment. After a downpayment: exactly the balance.
         val downpayment = PaymentPolicy.downpayment(reservation.totalPrice)
@@ -711,15 +741,131 @@ class StudyHubRepository(
             reservationId = reservationId,
             amount = amount,
             paymentMethod = paymentMethod,
-            status = "SUCCESS",
-            transactionRef = "TRX-${now()}",
+            status = PaymentStatus.PENDING,
+            transactionRef = ref.uppercase(),
             paidAt = BookingDates.stamp(now()),
-            kind = kind
+            kind = kind,
+            viaPlatform = true,
+            studentId = student.id,
+            studyPlaceId = reservation.studyPlaceId
         )
         _state.update { it.copy(payments = it.payments + payment) }
-        updateReservation(reservationId, "${PaymentKind.label(kind)} of ${peso(amount)} paid via ${paymentMethod.substringBefore(" ·")}") { it }
+        updateReservation(reservationId, "${PaymentKind.label(kind)} of ${peso(amount)} sent via GCash · waiting for confirmation") { it }
+        val placeName = placeById(reservation.studyPlaceId)?.name ?: "a study place"
+        notify("Payment to verify", "${reservation.studentName} sent ${peso(amount)} for $placeName. Ref ${payment.transactionRef}.", toSuperAdmins = true, paymentId = payment.id)
+        notify("Payment submitted", "${reservation.studentName} sent ${peso(amount)} for ${BookingDates.display(reservation.date)}. Waiting for StudyHub to confirm it.", toPlaceId = reservation.studyPlaceId, paymentId = payment.id)
+        notify("Payment submitted", "We got your ${peso(amount)} payment for $placeName. You'll be notified once it's confirmed.", toUserId = student.id, paymentId = payment.id)
         return Result.success(payment)
     }
+
+    /** Super Admin checked the GCash reference and the money arrived: the payment counts and everyone is told. */
+    fun confirmPayment(actor: UserAccount, paymentId: String): Result<Payment> {
+        AccessControl.requireSuperAdmin(actor)
+        val payment = _state.value.payments.find { it.id == paymentId }
+            ?: return Result.failure(IllegalArgumentException("Payment not found."))
+        if (payment.status != PaymentStatus.PENDING) {
+            return Result.failure(IllegalArgumentException("This payment was already ${PaymentStatus.label(payment.status).lowercase()}."))
+        }
+        val reservation = _state.value.reservations.find { it.id == payment.reservationId }
+            ?: return Result.failure(IllegalArgumentException("Reservation not found."))
+        if (reservation.status != ReservationStatus.ACCEPTED) {
+            return Result.failure(IllegalArgumentException("The booking is ${reservation.status.name.lowercase()}; reject this payment instead."))
+        }
+        val confirmed = payment.copy(
+            status = PaymentStatus.SUCCESS,
+            reviewedAt = BookingDates.stamp(now()),
+            commissionRate = _state.value.platform.commissionPercent / 100.0
+        )
+        _state.update { cur -> cur.copy(payments = cur.payments.map { if (it.id == paymentId) confirmed else it }) }
+        updateReservation(reservation.id, "${PaymentKind.label(payment.kind)} of ${peso(payment.amount)} confirmed") { it }
+        val left = _state.value.payments.balanceFor(reservation)
+        notify(
+            "Payment confirmed",
+            "Your ${peso(payment.amount)} payment is confirmed." + if (left > 0) " ${peso(left)} left to pay." else " You're fully paid.",
+            toUserId = reservation.studentId, paymentId = paymentId
+        )
+        notify(
+            "Payment received",
+            "${reservation.studentName} paid ${peso(payment.amount)} (${PaymentKind.label(payment.kind).lowercase()}) for ${BookingDates.display(reservation.date)}, ${reservation.timeSlot}. " +
+                "You'll receive ${peso(confirmed.shopNet)} after StudyHub's ${formatPercent(_state.value.platform.commissionPercent)} commission.",
+            toPlaceId = reservation.studyPlaceId, paymentId = paymentId
+        )
+        return Result.success(confirmed)
+    }
+
+    /** Super Admin couldn't find the money (wrong amount or reference); the student is told why and can try again. */
+    fun rejectPayment(actor: UserAccount, paymentId: String, reason: String): Result<Payment> {
+        AccessControl.requireSuperAdmin(actor)
+        val payment = _state.value.payments.find { it.id == paymentId }
+            ?: return Result.failure(IllegalArgumentException("Payment not found."))
+        if (payment.status != PaymentStatus.PENDING) {
+            return Result.failure(IllegalArgumentException("This payment was already ${PaymentStatus.label(payment.status).lowercase()}."))
+        }
+        val why = reason.trim().ifBlank { "We couldn't match it to a GCash payment." }
+        return Result.success(dropPayment(payment, why, "rejected"))
+    }
+
+    /** Marks a pending payment REJECTED, logs it on the booking and tells the student. */
+    private fun dropPayment(payment: Payment, why: String, verb: String): Payment {
+        val dropped = payment.copy(status = PaymentStatus.REJECTED, reviewedAt = BookingDates.stamp(now()), reviewNote = why)
+        _state.update { cur -> cur.copy(payments = cur.payments.map { if (it.id == payment.id) dropped else it }) }
+        val reservation = _state.value.reservations.find { it.id == payment.reservationId } ?: return dropped
+        updateReservation(reservation.id, "${PaymentKind.label(payment.kind)} of ${peso(payment.amount)} $verb: $why") { it }
+        notify("Payment $verb", "Your ${peso(payment.amount)} payment (ref ${payment.transactionRef}) was $verb: $why", toUserId = reservation.studentId, paymentId = payment.id)
+        return dropped
+    }
+
+    /** Pending payments of a booking that was cancelled or rejected can no longer be confirmed. */
+    private fun dropPendingFor(reservationId: String) {
+        _state.value.payments
+            .filter { it.reservationId == reservationId && it.status == PaymentStatus.PENDING }
+            .forEach { dropPayment(it, "the booking was cancelled", "cancelled") }
+    }
+
+    /** Super Admin sets the GCash account students pay to, and StudyHub's commission. */
+    fun updatePlatformSettings(actor: UserAccount, gcashNumber: String, gcashName: String, gcashQr: String?, commissionPercent: Double): Result<PlatformSettings> {
+        AccessControl.requireSuperAdmin(actor)
+        if (!Regex("09\\d{9}").matches(gcashNumber.trim())) {
+            return Result.failure(IllegalArgumentException("Enter the GCash number as 11 digits starting with 09."))
+        }
+        if (gcashName.isBlank()) return Result.failure(IllegalArgumentException("Enter the name on the GCash account."))
+        if (commissionPercent !in 0.0..50.0) return Result.failure(IllegalArgumentException("Commission must be between 0% and 50%."))
+        val settings = PlatformSettings(gcashNumber.trim(), gcashName.trim(), gcashQr, commissionPercent)
+        _state.update { it.copy(platform = settings) }
+        return Result.success(settings)
+    }
+
+    /** What StudyHub still owes [placeId]: its share of confirmed online payments, minus payouts already sent. */
+    fun owedTo(placeId: String): Double = _state.value.owedTo(placeId)
+
+    /** Super Admin sent the shop [amount] by GCash; recorded so the owed balance goes down. */
+    fun recordPayout(actor: UserAccount, placeId: String, amount: Double, note: String = ""): Result<Payout> {
+        AccessControl.requireSuperAdmin(actor)
+        val place = placeById(placeId) ?: return Result.failure(IllegalArgumentException("Study place not found."))
+        val owed = owedTo(placeId)
+        if (amount <= 0.0) return Result.failure(IllegalArgumentException("Enter the amount you sent."))
+        if (amount > owed + 0.005) return Result.failure(IllegalArgumentException("${place.name} is only owed ${peso(owed)}."))
+        val payout = Payout(newId("payout"), placeId, amount, BookingDates.stamp(now()), note.trim())
+        _state.update { it.copy(payouts = it.payouts + payout) }
+        notify("Payout sent", "StudyHub sent you ${peso(amount)} by GCash.", toPlaceId = placeId)
+        return Result.success(payout)
+    }
+
+    /** Marks everything addressed to [user] as read. */
+    fun markNotificationsRead(user: UserAccount) {
+        _state.update { cur ->
+            cur.copy(notifications = cur.notifications.map {
+                if (it.isFor(user) && user.id !in it.readBy) it.copy(readBy = it.readBy + user.id) else it
+            })
+        }
+    }
+
+    private fun notify(title: String, body: String, toUserId: String? = null, toPlaceId: String? = null, toSuperAdmins: Boolean = false, paymentId: String? = null) {
+        val n = AppNotification(newId("n"), title, body, BookingDates.stamp(now()), toUserId, toPlaceId, toSuperAdmins, paymentId)
+        _state.update { it.copy(notifications = (it.notifications + n).takeLast(300)) }
+    }
+
+    private fun formatPercent(p: Double) = if (p % 1.0 == 0.0) "${p.toInt()}%" else "$p%"
 
     fun addReview(student: UserAccount, placeId: String, rating: Int, comment: String): Result<Review> {
         AccessControl.requireEnabled(student)
@@ -741,6 +887,31 @@ class StudyHubRepository(
         )
         _state.update { it.copy(reviews = it.reviews + review) }
         return Result.success(review)
+    }
+
+    /** A student changes the rating or text of their own review. The shop's reply, if any, stays. */
+    fun editReview(student: UserAccount, reviewId: String, rating: Int, comment: String): Result<Review> {
+        AccessControl.requireEnabled(student)
+        val review = _state.value.reviews.find { it.id == reviewId }
+            ?: return Result.failure(IllegalArgumentException("Review not found."))
+        if (review.studentId != student.id) {
+            return Result.failure(ForbiddenActionException("You can only edit your own review."))
+        }
+        val edited = review.copy(rating = rating.coerceIn(1, 5), comment = comment.trim())
+        _state.update { cur -> cur.copy(reviews = cur.reviews.map { if (it.id == reviewId) edited else it }) }
+        return Result.success(edited)
+    }
+
+    /** Deletes a review: the student who wrote it, or the Super Admin. Shop owners can't delete reviews. */
+    fun deleteReview(actor: UserAccount, reviewId: String): Result<Unit> {
+        AccessControl.requireEnabled(actor)
+        val review = _state.value.reviews.find { it.id == reviewId }
+            ?: return Result.failure(IllegalArgumentException("Review not found."))
+        if (actor.role != UserRole.SUPER_ADMIN && review.studentId != actor.id) {
+            return Result.failure(ForbiddenActionException("Only the student who wrote a review, or the Super Admin, can delete it."))
+        }
+        _state.update { cur -> cur.copy(reviews = cur.reviews.filterNot { it.id == reviewId }) }
+        return Result.success(Unit)
     }
 
     /** Saves or un-saves a place for [user]; returns true when it is now a favourite. */

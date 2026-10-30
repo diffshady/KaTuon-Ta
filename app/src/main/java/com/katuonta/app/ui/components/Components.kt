@@ -219,7 +219,10 @@ fun HubField(
         minLines = minLines,
         shape = RoundedCornerShape(16.dp),
         visualTransformation = if (password && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else keyboardType),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (password) KeyboardType.Password else keyboardType,
+            autoCorrectEnabled = !password
+        ),
         trailingIcon = if (password) {
             {
                 TextButton(onClick = { reveal = !reveal }) {

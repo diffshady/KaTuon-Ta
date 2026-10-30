@@ -30,7 +30,7 @@ class CancellationTest {
     private fun acceptedBooking(pay: Boolean): String {
         val id = repo.createReservation(student, placeId, groupTables.name, date, start, 2, 2, four.id, "").getOrThrow().id
         repo.updateReservationStatus(shopAdmin, id, ReservationStatus.ACCEPTED)
-        if (pay) assertTrue(repo.payReservation(student, id, 300.0, "GCash · 0917•••4567").isSuccess)
+        if (pay) assertTrue(repo.payConfirmed(student, id, 300.0, "GCash · 0917•••4567").isSuccess)
         return id
     }
 
@@ -106,9 +106,9 @@ class CancellationTest {
     @Test
     fun paymentNeedsAKnownMethodAndOnlyOnce() {
         val id = acceptedBooking(pay = false)
-        assertEquals("Choose GCash or Maya.", repo.payReservation(student, id, 300.0, "Cash").exceptionOrNull()?.message)
-        assertEquals("Choose GCash or Maya.", repo.payReservation(student, id, 300.0, "Credit / Debit Card •••• 4242").exceptionOrNull()?.message)
-        assertTrue(repo.payReservation(student, id, 300.0, "Maya · 0918•••1111").isSuccess)
-        assertEquals("This reservation is already paid.", repo.payReservation(student, id, 300.0, "GCash · 0917•••4567").exceptionOrNull()?.message)
+        assertEquals("Choose GCash or Maya.", repo.payConfirmed(student, id, 300.0, "Cash").exceptionOrNull()?.message)
+        assertEquals("Choose GCash or Maya.", repo.payConfirmed(student, id, 300.0, "Credit / Debit Card •••• 4242").exceptionOrNull()?.message)
+        assertTrue(repo.payConfirmed(student, id, 300.0, "Maya · 0918•••1111").isSuccess)
+        assertEquals("This reservation is already paid.", repo.payConfirmed(student, id, 300.0, "GCash · 0917•••4567").exceptionOrNull()?.message)
     }
 }

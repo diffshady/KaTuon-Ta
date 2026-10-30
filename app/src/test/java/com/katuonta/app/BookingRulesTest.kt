@@ -126,8 +126,8 @@ class BookingRulesTest {
         val rsv = book(futureDate(5), 14, 2, 2).getOrThrow()
         val admin = repo.userById("user_coffee_a")!!
         repo.updateReservationStatus(admin, rsv.id, com.katuonta.app.data.ReservationStatus.ACCEPTED)
-        assertEquals("Pay ₱300 in full or a ₱150 downpayment.", message(repo.payReservation(student, rsv.id, 10.0, "GCash")))
-        assertTrue(repo.payReservation(student, rsv.id, 300.0, "GCash").isSuccess)
+        assertEquals("Pay ₱300 in full or a ₱150 downpayment.", message(repo.payConfirmed(student, rsv.id, 10.0, "GCash")))
+        assertTrue(repo.payConfirmed(student, rsv.id, 300.0, "GCash").isSuccess)
     }
 
     @Test

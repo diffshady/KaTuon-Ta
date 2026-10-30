@@ -44,19 +44,19 @@ class PaymentFlowTest {
     fun downpaymentThenBalanceInApp() {
         val id = approved()
         assertEquals(PaymentState.UNPAID, paymentState(id))
-        assertEquals(PaymentKind.DOWNPAYMENT, repo.payReservation(student, id, 150.0, "GCash · 0917•••4567").getOrThrow().kind)
+        assertEquals(PaymentKind.DOWNPAYMENT, repo.payConfirmed(student, id, 150.0, "GCash · 0917•••4567").getOrThrow().kind)
         assertEquals(PaymentState.PARTIAL, paymentState(id))
         assertEquals(150.0, balance(id), 0.0)
-        assertEquals("The remaining balance is ₱150.", repo.payReservation(student, id, 300.0, "GCash").exceptionOrNull()?.message)
-        assertEquals(PaymentKind.BALANCE, repo.payReservation(student, id, 150.0, "Maya · 0918•••1111").getOrThrow().kind)
+        assertEquals("The remaining balance is ₱150.", repo.payConfirmed(student, id, 300.0, "GCash").exceptionOrNull()?.message)
+        assertEquals(PaymentKind.BALANCE, repo.payConfirmed(student, id, 150.0, "Maya · 0918•••1111").getOrThrow().kind)
         assertEquals(PaymentState.PAID, paymentState(id))
-        assertEquals("This reservation is already paid.", repo.payReservation(student, id, 150.0, "GCash").exceptionOrNull()?.message)
+        assertEquals("This reservation is already paid.", repo.payConfirmed(student, id, 150.0, "GCash").exceptionOrNull()?.message)
     }
 
     @Test
     fun balanceCanBePaidInCashAndCompletionNeedsFullPayment() {
         val id = approved()
-        repo.payReservation(student, id, 150.0, "GCash").getOrThrow()
+        repo.payConfirmed(student, id, 150.0, "GCash").getOrThrow()
         assertEquals(
             "Collect the ₱150 balance before completing this booking.",
             error { repo.updateReservationStatus(shop, id, ReservationStatus.COMPLETED) }
@@ -70,7 +70,7 @@ class PaymentFlowTest {
     @Test
     fun onlyValidStatusChanges() {
         val id = repo.createReservation(student, placeId, area.name, date, 14, 2, 2, four.id, "").getOrThrow().id
-        assertEquals("Only approved reservations can be paid.", repo.payReservation(student, id, 300.0, "GCash").exceptionOrNull()?.message)
+        assertEquals("Only approved reservations can be paid.", repo.payConfirmed(student, id, 300.0, "GCash").exceptionOrNull()?.message)
         repo.updateReservationStatus(shop, id, ReservationStatus.REJECTED, "Fully booked that day")
         assertEquals("Fully booked that day", rsv(id).statusNote)
         assertEquals("This booking is already rejected.", error { repo.updateReservationStatus(shop, id, ReservationStatus.ACCEPTED) })
@@ -80,8 +80,8 @@ class PaymentFlowTest {
     @Test
     fun shopCancelRefundsEveryPayment() {
         val id = approved()
-        repo.payReservation(student, id, 150.0, "GCash").getOrThrow()
-        repo.payReservation(student, id, 150.0, "GCash").getOrThrow()
+        repo.payConfirmed(student, id, 150.0, "GCash").getOrThrow()
+        repo.payConfirmed(student, id, 150.0, "GCash").getOrThrow()
         repo.updateReservationStatus(shop, id, ReservationStatus.CANCELLED, "Power outage")
         assertEquals(PaymentState.REFUNDED, paymentState(id))
         assertEquals(300.0, repo.state.value.payments.filter { it.reservationId == id }.sumOf { it.refundAmount }, 0.0)
@@ -90,8 +90,8 @@ class PaymentFlowTest {
     @Test
     fun lateStudentCancelRefundsHalfOfEverythingPaid() {
         val id = approved()
-        repo.payReservation(student, id, 150.0, "GCash").getOrThrow()
-        repo.payReservation(student, id, 150.0, "GCash").getOrThrow()
+        repo.payConfirmed(student, id, 150.0, "GCash").getOrThrow()
+        repo.payConfirmed(student, id, 150.0, "GCash").getOrThrow()
         clock = startMillis - 2 * hour
         assertEquals(150.0, repo.cancelReservation(student, id).getOrThrow(), 0.0)
         assertTrue(rsv(id).history.last().text.startsWith("Cancelled by you · ₱150 refunded"))

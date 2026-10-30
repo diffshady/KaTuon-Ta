@@ -84,7 +84,7 @@ object Reports {
         val start = period.startMillis(now)
         val reservations = state.reservations.filter { it.studyPlaceId in placeIds }.associateBy { it.id }
         val receipts = state.payments
-            .filter { it.reservationId in reservations }
+            .filter { it.reservationId in reservations && it.counted }
             .map { p ->
                 val rsv = reservations[p.reservationId]
                 ReceiptLine(p, rsv, placeName(state, rsv?.studyPlaceId), parseStamp(p.paidAt))

@@ -58,8 +58,9 @@ class StateStore(context: Context) {
     }
 
     private fun photosIn(state: StudyHubState): Set<String> =
-        (state.places.flatMap { listOf(it.coverPhoto, it.logoPhoto, it.registration?.permitPhoto) } + state.menu.map { it.photo })
+        (state.places.flatMap { listOf(it.coverPhoto, it.logoPhoto, it.registration?.permitPhoto) } + state.menu.map { it.photo } + state.platform.gcashQr)
             .filterNotNull()
+            .mapNotNull { com.katuonta.app.data.cloud.CloudPhotos.localFile(it) }
             .toSet()
 
     private companion object {

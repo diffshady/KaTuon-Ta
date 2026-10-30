@@ -211,7 +211,10 @@ fun RegisterScreen(
                     HubField(name, { name = it }, "Full name")
                     HubField(email, { email = it }, "Email", keyboardType = KeyboardType.Email, error = emailHint(email))
                     HubField(password, { password = it }, "Password (min 6 characters)", password = true)
-                    HubField(confirmPassword, { confirmPassword = it }, "Confirm password", password = true)
+                    HubField(
+                        confirmPassword, { confirmPassword = it }, "Confirm password", password = true,
+                        error = if (confirmPassword.isNotEmpty() && confirmPassword != password) "Doesn't match the password above." else null
+                    )
                 }
                 PrimaryAction("Create student account") {
                     if (passwordsMatch()) onStudent(name, email, password)

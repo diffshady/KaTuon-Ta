@@ -285,6 +285,15 @@ private fun seed(): StudyHubState {
         reservations = reservations,
         reviews = reviews,
         reports = reports,
-        payments = payments
+        payments = payments,
+        platform = PlatformSettings("09171234567", "StudyHub Test", null, 10.0)
     )
 }
+
+private var refCounter = 0
+
+/** Submits an online payment and has the Super Admin confirm it, like the real flow ends up. */
+fun StudyHubRepository.payConfirmed(student: UserAccount, reservationId: String, amount: Double, method: String): Result<Payment> =
+    payReservation(student, reservationId, amount, method, "REF%08d".format(++refCounter)).mapCatching {
+        confirmPayment(userById("user_super")!!, it.id).getOrThrow()
+    }

@@ -72,7 +72,7 @@ class BillingTest {
     fun reservationIsCheckedInBilledAndClosed() {
         val id = repo.createReservation(student, placeId, area.name, today, 14, 2, 2, four.id, "").getOrThrow().id
         repo.updateReservationStatus(shop, id, ReservationStatus.ACCEPTED)
-        repo.payReservation(student, id, 150.0, "GCash · 0917•••4567").getOrThrow()   // ₱150 downpayment online
+        repo.payConfirmed(student, id, 150.0, "GCash · 0917•••4567").getOrThrow()   // ₱150 downpayment online
         repo.checkIn(shop, id).getOrThrow()
         assertEquals("Already checked in.", repo.checkIn(shop, id).exceptionOrNull()?.message)
         repo.addBillItem(shop, id, "Printing", 5.0, 10, "SERVICE").getOrThrow()

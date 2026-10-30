@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 class StudyHubViewModel(application: Application) : AndroidViewModel(application) {
     val repository: StudyHubRepository = (application as StudyHubApplication).repository
     private val auth: AuthService = (application as StudyHubApplication).authService
+    private val cloud = (application as StudyHubApplication).cloud
 
     val hubState = repository.state
 
@@ -57,17 +58,30 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
 
     private val backStack = ArrayDeque<Screen>()
 
+    private val _canGoBack = MutableStateFlow(false)
+
+    /** True when there is an earlier screen to return to; the system Back button then goes there instead of leaving the app. */
+    val canGoBack: StateFlow<Boolean> = _canGoBack.asStateFlow()
+
+    private fun trackBack() {
+        _canGoBack.value = backStack.isNotEmpty()
+    }
+
     init {
         viewModelScope.launch { runCatching { auth.restoreSession() }.getOrNull()?.let(::enter) }
+        // A refused upload or read shows on screen, so a sharing problem is never silent.
+        viewModelScope.launch { com.katuonta.app.data.cloud.CloudStatus.problems.collect { _message.value = it } }
     }
 
     fun goTo(screen: Screen) {
         backStack.addLast(_screen.value)
+        trackBack()
         _screen.value = screen
     }
 
     fun back() {
         val previous = backStack.removeLastOrNull()
+        trackBack()
         _screen.value = previous ?: homeFor(_sessionUser.value) ?: Screen.Welcome
     }
 
@@ -208,6 +222,7 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
                     _message.value = "Password changed successfully."
                     if (_screen.value == Screen.ForceChangePassword) {
                         backStack.clear()
+                        trackBack()
                         _screen.value = homeFor(_sessionUser.value)
                     }
                 }
@@ -218,16 +233,19 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
     /** Recovers from a screen whose required state (user or bound place) is gone. */
     fun resetToHome(reason: String? = null) {
         backStack.clear()
+        trackBack()
         _screen.value = homeFor(_sessionUser.value)
         if (reason != null) _message.value = reason
     }
 
     fun logout() {
+        cloud.stop()
         auth.signOut()
         profile = null
         _emailVerified.value = true
         _sessionUser.value = null
         backStack.clear()
+        trackBack()
         _screen.value = Screen.Welcome
     }
 
@@ -378,12 +396,45 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
             .onFailure { showError(it) }
     }
 
-    fun payReservation(reservationId: String, amount: Double, paymentMethod: String) {
+    fun payReservation(reservationId: String, amount: Double, paymentMethod: String, reference: String) {
         val actor = requireActor() ?: return
         if (!requireVerified(actor)) return
         // On success the payment screen switches to its "Booking confirmed" state, so no snackbar.
-        repository.payReservation(actor, reservationId, amount, paymentMethod)
+        repository.payReservation(actor, reservationId, amount, paymentMethod, reference)
             .onFailure { showError(it) }
+    }
+
+    fun confirmPayment(paymentId: String) {
+        val actor = requireActor() ?: return
+        repository.confirmPayment(actor, paymentId)
+            .onSuccess { _message.value = "Payment confirmed. The student and shop were notified." }
+            .onFailure { showError(it) }
+    }
+
+    fun rejectPayment(paymentId: String, reason: String) {
+        val actor = requireActor() ?: return
+        repository.rejectPayment(actor, paymentId, reason)
+            .onSuccess { _message.value = "Payment rejected. The student was told why." }
+            .onFailure { showError(it) }
+    }
+
+    fun savePlatformSettings(number: String, name: String, qr: String?, commissionPercent: Double) {
+        val actor = requireActor() ?: return
+        repository.updatePlatformSettings(actor, number, name, qr, commissionPercent)
+            .onSuccess { _message.value = "Payment settings saved." }
+            .onFailure { showError(it) }
+    }
+
+    fun recordPayout(placeId: String, amount: Double, note: String) {
+        val actor = requireActor() ?: return
+        repository.recordPayout(actor, placeId, amount, note)
+            .onSuccess { _message.value = "Payout of ${peso(it.amount)} recorded." }
+            .onFailure { showError(it) }
+    }
+
+    fun markNotificationsRead() {
+        val actor = _sessionUser.value ?: return
+        repository.markNotificationsRead(actor)
     }
 
     fun toggleFavorite(placeId: String) {
@@ -404,6 +455,20 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
             .onSuccess { refunded ->
                 _message.value = if (refunded > 0) "Booking cancelled. ${peso(refunded)} will be refunded." else "Booking cancelled."
             }
+            .onFailure { showError(it) }
+    }
+
+    fun editReview(reviewId: String, rating: Int, comment: String) {
+        val actor = requireActor() ?: return
+        repository.editReview(actor, reviewId, rating, comment)
+            .onSuccess { _message.value = "Review updated." }
+            .onFailure { showError(it) }
+    }
+
+    fun deleteReview(reviewId: String) {
+        val actor = requireActor() ?: return
+        repository.deleteReview(actor, reviewId)
+            .onSuccess { _message.value = "Review deleted." }
             .onFailure { showError(it) }
     }
 
@@ -484,8 +549,11 @@ class StudyHubViewModel(application: Application) : AndroidViewModel(application
     private fun enter(signedIn: SignedIn) {
         profile = signedIn.profile
         _emailVerified.value = signedIn.emailVerified
-        _sessionUser.value = repository.adoptAccount(signedIn.profile)
+        val account = repository.adoptAccount(signedIn.profile)
+        _sessionUser.value = account
+        cloud.start(account)
         backStack.clear()
+        trackBack()
         _screen.value = nextScreenAfterSignIn(signedIn)
     }
 

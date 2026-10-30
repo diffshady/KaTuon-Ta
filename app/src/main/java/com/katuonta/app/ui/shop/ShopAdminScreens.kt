@@ -128,6 +128,9 @@ fun ShopDashboardScreen(
     onServices: () -> Unit,
     onSchedule: () -> Unit,
     onBilling: () -> Unit,
+    onPayments: () -> Unit,
+    onNotifications: () -> Unit,
+    unreadCount: Int,
     onResubmit: (permitNumber: String, permitPhoto: String?) -> Unit,
     onChangePassword: () -> Unit
 ) {
@@ -156,6 +159,7 @@ fun ShopDashboardScreen(
                 Text("Manage", fontWeight = FontWeight.Bold, color = Ink, fontSize = 17.sp, modifier = Modifier.padding(top = 4.dp))
                 if (place.status == PlaceStatus.APPROVED) {
                     NavTile(Icons.Outlined.PointOfSale, "Billing", "Walk-ins, check-in, add items, checkout & receipts", onClick = onBilling)
+                    NavTile(Icons.Outlined.AccountBalanceWallet, "Payments & payouts", "GCash payments, commission and what StudyHub owes you", onClick = onPayments)
                 }
                 NavTile(Icons.Outlined.Storefront, "Place profile", "Name, logo, photos, contact", onClick = onProfile)
                 NavTile(Icons.Outlined.Schedule, "Schedule", "Operating hours and closed days", onClick = onSchedule)
@@ -172,6 +176,7 @@ fun ShopDashboardScreen(
                 NavTile(Icons.Outlined.BarChart, "Reports", "Income receipts, reservations, cancellations", onClick = onReports)
             }
             Text("Account", fontWeight = FontWeight.Bold, color = Ink, fontSize = 17.sp, modifier = Modifier.padding(top = 4.dp))
+            NavTile(Icons.Outlined.Notifications, "Notifications", "Payment alerts", badge = unreadCount.takeIf { it > 0 }?.toString(), onClick = onNotifications)
             NavTile(Icons.Outlined.Lock, "Change password", "Update your sign-in password", onClick = onChangePassword)
         }
     }

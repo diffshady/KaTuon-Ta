@@ -2,6 +2,7 @@ package com.katuonta.app.ui.student
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.EventNote
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -106,6 +107,7 @@ fun DiscoverScreen(
     onOpenPlace: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onMyReservations: () -> Unit,
+    onNotifications: () -> Unit,
     onAccount: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -154,7 +156,7 @@ fun DiscoverScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            DiscoverHeader(user, onAccount, onLogout, onMyReservations)
+            DiscoverHeader(user, user?.let { u -> hub.notifications.count { it.isFor(u) && u.id !in it.readBy } } ?: 0, onAccount, onLogout, onMyReservations, onNotifications)
             SearchField(query) { query = it }
             Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
                 SegmentedToggle(
@@ -254,9 +256,11 @@ private fun HeaderIcon(icon: ImageVector, label: String, tint: Color, onClick: (
 @Composable
 private fun DiscoverHeader(
     user: UserAccount?,
+    unread: Int,
     onAccount: () -> Unit,
     onLogout: () -> Unit,
-    onMyReservations: () -> Unit
+    onMyReservations: () -> Unit,
+    onNotifications: () -> Unit
 ) {
     Row(
         Modifier
@@ -277,6 +281,7 @@ private fun DiscoverHeader(
         }
         if (user?.role == UserRole.STUDENT) {
             HeaderIcon(Icons.Rounded.EventNote, "My bookings", BlueMid, onMyReservations)
+            HeaderIcon(Icons.Rounded.Notifications, if (unread > 0) "Alerts ($unread)" else "Alerts", if (unread > 0) BlueMid else MutedInk, onNotifications)
             HeaderIcon(Icons.AutoMirrored.Rounded.Logout, "Log out", MutedInk, onLogout)
         } else {
             TextButton(onClick = onAccount) { Text("Sign in", fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }

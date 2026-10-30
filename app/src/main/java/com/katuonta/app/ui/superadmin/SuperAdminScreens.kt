@@ -98,6 +98,9 @@ fun SuperDashboardScreen(
     onStudents: () -> Unit,
     onShops: () -> Unit,
     onBusinessReports: () -> Unit,
+    onPayments: () -> Unit,
+    onNotifications: () -> Unit,
+    unreadCount: Int,
     onReports: () -> Unit
 ) {
     val pending = hub.places.count { it.status == PlaceStatus.PENDING }
@@ -121,6 +124,8 @@ fun SuperDashboardScreen(
             NavTile(Icons.Outlined.School, "Student accounts", "Enable or disable students", onClick = onStudents)
             NavTile(Icons.Outlined.Storefront, "Shop accounts", "Create and manage Shop Admins", onClick = onShops)
             NavTile(Icons.Outlined.BarChart, "Business reports", "Income receipts, reservations, cancellations", onClick = onBusinessReports)
+            NavTile(Icons.Outlined.AccountBalanceWallet, "Payments", "Verify GCash payments, payouts, settings", badge = hub.payments.count { it.status == "PENDING" }.takeIf { it > 0 }?.toString(), onClick = onPayments)
+            NavTile(Icons.Outlined.Notifications, "Notifications", "Payments waiting for you", badge = unreadCount.takeIf { it > 0 }?.toString(), onClick = onNotifications)
             NavTile(Icons.Outlined.Flag, "Reported content", "Review reports from students", badge = openReports.takeIf { it > 0 }?.toString(), onClick = onReports)
         }
     }
@@ -130,10 +135,12 @@ fun SuperDashboardScreen(
 fun SuperPlacesScreen(
     places: List<StudyPlace>,
     users: List<UserAccount>,
+    reviews: List<com.katuonta.app.data.Review>,
     snackbar: SnackbarHostState,
     onBack: () -> Unit,
     onStatus: (id: String, status: PlaceStatus, note: String) -> Unit,
-    onRemove: (String) -> Unit
+    onRemove: (String) -> Unit,
+    onDeleteReview: (String) -> Unit
 ) {
     val pendingCount = places.count { it.status == PlaceStatus.PENDING }
     val tabs = listOf(if (pendingCount > 0) "New ($pendingCount)" else "New", "Live", "Off", "All")
@@ -161,6 +168,7 @@ fun SuperPlacesScreen(
                     val admins = users.filter { it.role == UserRole.SHOP_ADMIN && it.studyPlaceId == place.id }
                     InfoRow("Admin login", admins.joinToString("\n") { it.email }.ifBlank { "None linked" })
                     place.registration?.let { ApplicationDetails(it, place.status) }
+                    PlaceReviews(reviews.filter { it.studyPlaceId == place.id }, onDeleteReview)
                     if (place.latitude != null && place.longitude != null) {
                         Text("Map location", fontSize = 13.sp, color = MutedInk, fontWeight = FontWeight.SemiBold)
                         MapPreview(place.latitude, place.longitude, Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(14.dp)))
@@ -380,6 +388,31 @@ fun SuperReportsScreen(
                         ActionRow { SecondaryAction("Mark resolved", tone = Tone.Success) { onResolve(report) } }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** The place's reviews, collapsed by default; the Super Admin can remove any of them. */
+@Composable
+private fun PlaceReviews(reviews: List<com.katuonta.app.data.Review>, onDelete: (String) -> Unit) {
+    if (reviews.isEmpty()) return
+    var open by rememberSaveable(reviews.first().studyPlaceId) { mutableStateOf(false) }
+    SecondaryAction(if (open) "Hide reviews" else "Reviews (${reviews.size})", modifier = Modifier.fillMaxWidth(), tone = Tone.Neutral) { open = !open }
+    if (open) {
+        reviews.forEach { review ->
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(NeutralTint)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("${review.studentName} · ${"★".repeat(review.rating)}", fontWeight = FontWeight.SemiBold, color = Ink, fontSize = 14.sp)
+                if (review.comment.isNotBlank()) Text(review.comment, color = Ink, fontSize = 14.sp)
+                review.shopReply?.let { Text("Shop reply: $it", color = MutedInk, fontSize = 13.sp) }
+                SecondaryAction("Remove review", tone = Tone.Danger) { onDelete(review.id) }
             }
         }
     }

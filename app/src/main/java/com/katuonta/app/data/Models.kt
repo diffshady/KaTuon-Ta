@@ -207,7 +207,9 @@ data class Reservation(
     val checkedInAt: Long? = null,
     val checkedOutAt: Long? = null,
     /** Food, drinks and services added to the bill at the counter. */
-    val extras: List<BillItem> = emptyList()
+    val extras: List<BillItem> = emptyList(),
+    /** Someone else's booking known only as "this table is taken then" (no name, notes or bill); used for availability. */
+    val slotOnly: Boolean = false
 ) {
     /** Seat time plus everything added at the counter. */
     val billTotal: Double get() = totalPrice + extras.sumOf { it.total }
@@ -253,8 +255,102 @@ data class Payment(
     val refundAmount: Double = 0.0,
     val refundedAt: String = "",
     /** FULL, DOWNPAYMENT or BALANCE (the rest after a downpayment). */
-    val kind: String = PaymentKind.FULL
+    val kind: String = PaymentKind.FULL,
+    /** Share of the amount StudyHub keeps, fixed when the payment was confirmed. */
+    val commissionRate: Double = 0.0,
+    /** When StudyHub confirmed or rejected it; blank while [status] is PENDING. */
+    val reviewedAt: String = "",
+    /** Why StudyHub rejected it (or why it was dropped); shown to the student. */
+    val reviewNote: String = "",
+    /** Sent to StudyHub's GCash (so StudyHub owes the shop its share); false for cash/wallet taken at the shop counter. */
+    val viaPlatform: Boolean = false,
+    /** Who paid and which shop it is for, so the right phones can read it (blank on payments made before sharing existed). */
+    val studentId: String = "",
+    val studyPlaceId: String = ""
+) {
+    /** True once StudyHub confirmed the money (including payments refunded afterwards). */
+    val counted: Boolean
+        get() = status == PaymentStatus.SUCCESS || status == PaymentStatus.REFUNDED || status == PaymentStatus.PARTIALLY_REFUNDED
+
+    /** What the shop earns from this payment after StudyHub's commission and any refund. */
+    val shopNet: Double get() = if (counted) Math.round((amount - refundAmount) * (1 - commissionRate) * 100) / 100.0 else 0.0
+
+    /** StudyHub's cut of what was kept (after refunds). */
+    val commission: Double get() = if (counted) Math.round((amount - refundAmount) * commissionRate * 100) / 100.0 else 0.0
+}
+
+object PaymentStatus {
+    /** Student says they paid StudyHub's GCash; waiting for the Super Admin to check the reference. */
+    const val PENDING = "PENDING"
+    const val SUCCESS = "SUCCESS"
+    const val REJECTED = "REJECTED"
+    const val REFUNDED = "REFUNDED"
+    const val PARTIALLY_REFUNDED = "PARTIALLY_REFUNDED"
+
+    fun label(status: String) = when (status) {
+        PENDING -> "Pending verification"
+        SUCCESS -> "Confirmed"
+        REJECTED -> "Rejected"
+        REFUNDED -> "Refunded"
+        PARTIALLY_REFUNDED -> "Partly refunded"
+        else -> status
+    }
+}
+
+/** Where students send their payments: one StudyHub GCash account, set by the Super Admin. */
+@Serializable
+data class PlatformSettings(
+    val gcashNumber: String = "",
+    val gcashName: String = "",
+    /** Uploaded GCash QR image (file path in app storage). */
+    val gcashQr: String? = null,
+    /** Percentage of every confirmed payment StudyHub keeps; the rest is paid out to the shop. */
+    val commissionPercent: Double = 10.0
+) {
+    val configured: Boolean get() = gcashNumber.isNotBlank()
+}
+
+/** Money StudyHub sent to a shop from what it collected for it. */
+@Serializable
+data class Payout(
+    val id: String,
+    val studyPlaceId: String,
+    val amount: Double,
+    val paidAt: String,
+    val note: String = ""
 )
+
+/** An in-app alert. Addressed to one user, to every admin of a place, or to the Super Admins. */
+@Serializable
+data class AppNotification(
+    val id: String,
+    val title: String,
+    val body: String,
+    val at: String,
+    val toUserId: String? = null,
+    val toPlaceId: String? = null,
+    val toSuperAdmins: Boolean = false,
+    val paymentId: String? = null,
+    val readBy: Set<String> = emptySet()
+) {
+    fun isFor(user: UserAccount): Boolean = when {
+        toUserId != null -> toUserId == user.id
+        toPlaceId != null -> user.role == UserRole.SHOP_ADMIN && user.studyPlaceId == toPlaceId
+        toSuperAdmins -> user.role == UserRole.SUPER_ADMIN
+        else -> false
+    }
+}
+
+object PaymentTerms {
+    val points = listOf(
+        "Send the exact amount shown to the StudyHub GCash account, then enter the reference number from your GCash receipt.",
+        "Your booking is only marked paid once StudyHub checks the reference and confirms it. Until then it shows \"Pending verification\".",
+        "A wrong amount, a reused reference or a payment we can't find will be rejected.",
+        "Free cancellation up to ${CancellationPolicy.FULL_REFUND_HOURS} hours before your start time. Cancel later and you get ${(CancellationPolicy.LATE_REFUND_SHARE * 100).toInt()}% of what you paid back.",
+        "If the shop rejects or cancels your booking, you are refunded in full.",
+        "Keep your GCash receipt until your payment is confirmed."
+    )
+}
 
 object PaymentKind {
     const val FULL = "FULL"
@@ -294,6 +390,9 @@ data class StudyHubState(
     val reviews: List<Review> = emptyList(),
     val reports: List<ContentReport> = emptyList(),
     val payments: List<Payment> = emptyList(),
+    val platform: PlatformSettings = PlatformSettings(),
+    val payouts: List<Payout> = emptyList(),
+    val notifications: List<AppNotification> = emptyList(),
     /** Saved (♥) study places per user id. */
     val favorites: Map<String, Set<String>> = emptyMap()
 )

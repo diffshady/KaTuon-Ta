@@ -56,6 +56,7 @@ fun PaymentPill(state: PaymentState) {
     when (state) {
         PaymentState.FREE -> Pill("Free", Tone.Neutral)
         PaymentState.UNPAID -> Pill("Unpaid", Tone.Warning)
+        PaymentState.VERIFYING -> Pill("Pending verification", Tone.Warning)
         PaymentState.PARTIAL -> Pill("Downpayment paid", Tone.Brand)
         PaymentState.PAID -> Pill("Fully paid", Tone.Success)
         PaymentState.REFUNDED -> Pill("Refunded", Tone.Neutral)
@@ -167,12 +168,17 @@ fun PaymentReceipt(payment: Payment) {
             when (payment.status) {
                 "REFUNDED" -> Pill("Refunded", Tone.Neutral)
                 "PARTIALLY_REFUNDED" -> Pill("Partly refunded", Tone.Warning)
+                "PENDING" -> Pill("Pending verification", Tone.Warning)
+                "REJECTED" -> Pill("Rejected", Tone.Danger)
                 else -> Pill("Paid", Tone.Success)
             }
         }
         Text(peso(payment.amount), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Ink)
         Text("via ${payment.paymentMethod}", fontSize = 13.sp, color = MutedInk)
         Text("Ref ${payment.transactionRef} · ${payment.paidAt}", fontSize = 12.sp, color = MutedInk)
+        if (payment.status == "REJECTED" && payment.reviewNote.isNotBlank()) {
+            Text(payment.reviewNote.replaceFirstChar { it.uppercase() }, fontSize = 13.sp, color = com.katuonta.app.ui.theme.DangerInk, modifier = Modifier.padding(top = 4.dp))
+        }
         if (payment.refundAmount > 0) {
             Text(
                 "Refunded ${peso(payment.refundAmount)} on ${payment.refundedAt}",

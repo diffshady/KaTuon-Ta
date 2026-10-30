@@ -98,7 +98,7 @@ object PaymentPolicy {
 }
 
 /** Where a booking stands money-wise. */
-enum class PaymentState { FREE, UNPAID, PARTIAL, PAID, REFUNDED }
+enum class PaymentState { FREE, UNPAID, VERIFYING, PARTIAL, PAID, REFUNDED }
 
 /** Money currently held for [reservationId]: successful payments only (refunded ones no longer count). */
 fun List<Payment>.paidFor(reservationId: String): Double =
@@ -112,7 +112,9 @@ fun List<Payment>.stateFor(reservation: Reservation): PaymentState {
     val paid = paidFor(reservation.id)
     return when {
         reservation.billTotal <= 0.0 -> PaymentState.FREE
-        mine.isNotEmpty() && mine.all { it.status != "SUCCESS" } -> PaymentState.REFUNDED
+        mine.any { it.status == PaymentStatus.REFUNDED || it.status == PaymentStatus.PARTIALLY_REFUNDED } &&
+            mine.none { it.status == PaymentStatus.SUCCESS } -> PaymentState.REFUNDED
+        paid <= 0.0 && mine.any { it.status == PaymentStatus.PENDING } -> PaymentState.VERIFYING
         paid <= 0.0 -> PaymentState.UNPAID
         paid + 0.005 < reservation.billTotal -> PaymentState.PARTIAL
         else -> PaymentState.PAID
@@ -181,6 +183,9 @@ fun peso(amount: Double): String = when {
     else -> "₱${"%.2f".format(amount)}"
 }
 
+/** An amount of money, where zero reads ₱0 (unlike [peso], which says "Free" for prices). */
+fun money(amount: Double): String = if (amount <= 0.0) "₱0" else peso(amount)
+
 /** Seats free at the quietest and busiest hours of [date]; most == 0 means the day is fully booked. */
 data class DaySeats(val most: Int, val fewest: Int)
 
@@ -193,3 +198,10 @@ fun List<Reservation>.daySeats(placeId: String, area: StudyArea, date: String, s
 /** How many hours still have at least one free seat; 0 means the day is fully booked (or closed). */
 fun List<Reservation>.openHours(placeId: String, area: StudyArea, date: String, starts: IntRange = BookingHours.starts): Int =
     starts.count { seatsLeftAt(placeId, area, date, it) > 0 }
+
+/** What StudyHub still owes [placeId]: the shop's share of confirmed online payments, minus payouts already sent. */
+fun StudyHubState.owedTo(placeId: String): Double {
+    val reservationIds = reservations.filter { it.studyPlaceId == placeId }.map { it.id }.toSet()
+    val earned = payments.filter { it.viaPlatform && it.reservationId in reservationIds }.sumOf { it.shopNet }
+    return (earned - payouts.filter { it.studyPlaceId == placeId }.sumOf { it.amount }).coerceAtLeast(0.0)
+}

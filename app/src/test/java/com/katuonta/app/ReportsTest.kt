@@ -36,9 +36,9 @@ class ReportsTest {
     fun incomeCountsReceiptsRefundsAndOutstanding() {
         val before = Reports.income(repo.state.value, places, ReportPeriod.TODAY, clock)
         val a = approved(11)
-        repo.payReservation(student, a, 150.0, "GCash · 0917•••4567").getOrThrow() // downpayment, ₱150 still owed
+        repo.payConfirmed(student, a, 150.0, "GCash · 0917•••4567").getOrThrow() // downpayment, ₱150 still owed
         val b = approved(14)
-        repo.payReservation(student, b, 300.0, "Maya · 0918•••1111").getOrThrow()
+        repo.payConfirmed(student, b, 300.0, "Maya · 0918•••1111").getOrThrow()
         repo.updateReservationStatus(shop, b, ReservationStatus.CANCELLED, "Closed")  // full ₱300 refund
 
         val report = Reports.income(repo.state.value, places, ReportPeriod.TODAY, clock)
@@ -53,7 +53,7 @@ class ReportsTest {
     @Test
     fun cancellationsSayWhoCancelledAndWhatWasKept() {
         val late = approved(11)
-        repo.payReservation(student, late, 300.0, "GCash").getOrThrow()
+        repo.payConfirmed(student, late, 300.0, "GCash").getOrThrow()
         clock = BookingDates.startMillis(date, 11)!! - 2 * hour
         repo.cancelReservation(student, late).getOrThrow()            // late: ₱150 back, ₱150 kept
         val pending = repo.createReservation(student, placeId, area.name, date, 15, 2, 2, four.id, "").getOrThrow().id

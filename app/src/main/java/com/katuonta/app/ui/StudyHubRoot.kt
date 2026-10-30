@@ -18,6 +18,10 @@ import com.katuonta.app.ui.auth.VerifyEmailBanner
 import com.katuonta.app.ui.shop.ShopChangePasswordScreen
 import com.katuonta.app.ui.shop.BillingActions
 import com.katuonta.app.ui.shop.ShopBillingScreen
+import com.katuonta.app.data.owedTo
+import com.katuonta.app.ui.shop.ShopPaymentsScreen
+import com.katuonta.app.ui.superadmin.SuperPaymentsScreen
+import com.katuonta.app.ui.components.NotificationsScreen
 import com.katuonta.app.ui.shop.ShopScheduleScreen
 import com.katuonta.app.ui.shop.ShopServicesScreen
 import com.katuonta.app.ui.shop.ShopDashboardScreen
@@ -44,6 +48,9 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
     val hub by viewModel.hubState.collectAsState()
     val message by viewModel.message.collectAsState()
     val emailVerified by viewModel.emailVerified.collectAsState()
+    val canGoBack by viewModel.canGoBack.collectAsState()
+    // The phone's own Back button does what the in-app arrow does, instead of leaving the app.
+    androidx.activity.compose.BackHandler(enabled = canGoBack) { viewModel.back() }
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(message) {
@@ -127,6 +134,7 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
                     onOpenPlace = { viewModel.goTo(Screen.PlaceDetail(it)) },
                     onToggleFavorite = viewModel::toggleFavorite,
                     onMyReservations = { viewModel.goTo(Screen.StudentReservations) },
+                    onNotifications = { viewModel.goTo(Screen.Notifications) },
                     onAccount = { viewModel.goTo(Screen.Login()) },
                     onLogout = viewModel::logout
                 )
@@ -156,6 +164,8 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
                         )
                     },
                     onReview = { rating, comment -> viewModel.review(place.id, rating, comment) },
+                    onEditReview = viewModel::editReview,
+                    onDeleteReview = viewModel::deleteReview,
                     onReport = { reason -> viewModel.report("StudyPlace", place.id, reason) }
                 )
             }
@@ -186,7 +196,8 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
                     payments = hub.payments.filter { it.reservationId == rsv.id },
                     snackbar = snackbar,
                     onBack = { viewModel.back() },
-                    onPay = { amount, method -> viewModel.payReservation(rsv.id, amount, method) },
+                    platform = hub.platform,
+                    onPay = { amount, method, ref -> viewModel.payReservation(rsv.id, amount, method, ref) },
                     onViewBooking = { viewModel.back() }
                 )
             }
@@ -212,6 +223,9 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
                 onServices = { viewModel.goTo(Screen.ShopServices) },
                 onSchedule = { viewModel.goTo(Screen.ShopSchedule) },
                 onBilling = { viewModel.goTo(Screen.ShopBilling) },
+                onPayments = { viewModel.goTo(Screen.ShopPayments) },
+                onNotifications = { viewModel.goTo(Screen.Notifications) },
+                unreadCount = hub.notifications.count { it.isFor(admin) && admin.id !in it.readBy },
                 onResubmit = { permit, photo -> boundPlace?.let { viewModel.resubmitRegistration(it.id, permit, photo) } },
                 onChangePassword = { viewModel.goTo(Screen.ShopChangePassword) }
             )
@@ -301,6 +315,44 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
             )
         }
 
+        Screen.ShopPayments -> WithBoundPlace { place ->
+            ShopPaymentsScreen(
+                place = place,
+                reservations = hub.reservations.filter { it.studyPlaceId == place.id },
+                payments = hub.payments,
+                payouts = hub.payouts,
+                owed = hub.owedTo(place.id),
+                snackbar = snackbar,
+                onBack = { viewModel.back() }
+            )
+        }
+
+        Screen.Notifications -> SignedIn { user ->
+            NotificationsScreen(
+                user = user,
+                notifications = hub.notifications,
+                snackbar = snackbar,
+                onBack = { viewModel.back() },
+                onOpened = viewModel::markNotificationsRead
+            )
+        }
+
+        Screen.SuperPayments -> SignedIn { admin ->
+            if (admin.role != com.katuonta.app.data.UserRole.SUPER_ADMIN) {
+                LaunchedEffect(Unit) { viewModel.resetToHome() }
+                return@SignedIn
+            }
+            SuperPaymentsScreen(
+                hub = hub,
+                snackbar = snackbar,
+                onBack = { viewModel.back() },
+                onConfirm = viewModel::confirmPayment,
+                onReject = viewModel::rejectPayment,
+                onPayout = viewModel::recordPayout,
+                onSaveSettings = viewModel::savePlatformSettings
+            )
+        }
+
         Screen.ShopServices -> WithBoundPlace { place ->
             ShopServicesScreen(
                 place = place,
@@ -364,6 +416,9 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
                 onStudents = { viewModel.goTo(Screen.SuperAccounts(shops = false)) },
                 onShops = { viewModel.goTo(Screen.SuperAccounts(shops = true)) },
                 onBusinessReports = { viewModel.goTo(Screen.SuperBusinessReports) },
+                onPayments = { viewModel.goTo(Screen.SuperPayments) },
+                onNotifications = { viewModel.goTo(Screen.Notifications) },
+                unreadCount = hub.notifications.count { it.isFor(admin) && admin.id !in it.readBy },
                 onReports = { viewModel.goTo(Screen.SuperReports) }
             )
         }
@@ -371,10 +426,12 @@ fun StudyHubRoot(viewModel: StudyHubViewModel) {
         Screen.SuperPlaces -> SuperPlacesScreen(
             places = hub.places,
             users = hub.users,
+            reviews = hub.reviews,
             snackbar = snackbar,
             onBack = { viewModel.back() },
             onStatus = viewModel::setPlaceStatus,
-            onRemove = viewModel::removePlace
+            onRemove = viewModel::removePlace,
+            onDeleteReview = viewModel::deleteReview
         )
 
         is Screen.SuperAccounts -> SuperAccountsScreen(

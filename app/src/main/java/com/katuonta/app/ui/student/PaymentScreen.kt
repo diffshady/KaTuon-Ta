@@ -16,105 +16,118 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.HourglassTop
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.katuonta.app.data.BookingDates
-import com.katuonta.app.data.CancellationPolicy
 import com.katuonta.app.data.Payment
 import com.katuonta.app.data.PaymentKind
 import com.katuonta.app.data.PaymentMethod
 import com.katuonta.app.data.PaymentPolicy
+import com.katuonta.app.data.PaymentStatus
+import com.katuonta.app.data.PaymentTerms
+import com.katuonta.app.data.PlatformSettings
 import com.katuonta.app.data.Reservation
 import com.katuonta.app.data.balanceFor
 import com.katuonta.app.data.paidFor
+import com.katuonta.app.data.money
 import com.katuonta.app.data.peso
 import com.katuonta.app.ui.components.HubDivider
 import com.katuonta.app.ui.components.HubField
 import com.katuonta.app.ui.components.HubScaffold
 import com.katuonta.app.ui.components.InfoRow
+import com.katuonta.app.ui.components.LocalPhoto
 import com.katuonta.app.ui.components.PaymentReceipt
 import com.katuonta.app.ui.components.PrimaryAction
 import com.katuonta.app.ui.components.ScreenPadding
+import com.katuonta.app.ui.components.SecondaryAction
 import com.katuonta.app.ui.components.SectionCard
+import com.katuonta.app.ui.components.Tone
 import com.katuonta.app.ui.theme.BlueMid
 import com.katuonta.app.ui.theme.BrandTint
+import com.katuonta.app.ui.theme.DangerInk
 import com.katuonta.app.ui.theme.Hairline
 import com.katuonta.app.ui.theme.Ink
 import com.katuonta.app.ui.theme.MutedInk
 import com.katuonta.app.ui.theme.SuccessInk
 import com.katuonta.app.ui.theme.SuccessTint
-import kotlinx.coroutines.delay
+import com.katuonta.app.ui.theme.WarningInk
+import com.katuonta.app.ui.theme.WarningTint
 
-private enum class PayStep { AMOUNT, METHOD, REVIEW, PROCESSING, DONE }
+private enum class PayStep { AMOUNT, TERMS, SEND, DONE }
 
 /**
  * Checkout for an approved booking, in steps: choose full payment or a downpayment (or the remaining
- * balance), pick GCash or Maya, review, then a short "processing" stage and the e-receipt.
+ * balance), accept the payment terms, send the money to StudyHub's GCash and submit the reference number.
+ * The payment then waits for the Super Admin to confirm it; the last step shows where it stands.
  */
 @Composable
 fun PaymentScreen(
     reservation: Reservation,
     placeName: String,
     payments: List<Payment>,
+    platform: PlatformSettings,
     snackbar: SnackbarHostState,
     onBack: () -> Unit,
-    onPay: (amount: Double, method: String) -> Unit,
+    onPay: (amount: Double, method: String, reference: String) -> Unit,
     onViewBooking: () -> Unit
 ) {
     val paid = payments.paidFor(reservation.id)
     val balance = payments.balanceFor(reservation)
     val firstPayment = paid <= 0.0
     val downpayment = PaymentPolicy.downpayment(reservation.totalPrice)
+    val pending = payments.lastOrNull { it.status == PaymentStatus.PENDING }
+    val lastRejected = payments.lastOrNull()?.takeIf { it.status == PaymentStatus.REJECTED }
 
-    var step by rememberSaveable { mutableStateOf(if (balance <= 0.0) PayStep.DONE else PayStep.AMOUNT) }
+    var step by rememberSaveable { mutableStateOf(if (balance <= 0.0 || pending != null) PayStep.DONE else PayStep.AMOUNT) }
     var payInFull by rememberSaveable { mutableStateOf(true) }
-    var method by rememberSaveable { mutableStateOf(PaymentMethod.GCASH) }
-    var mobile by rememberSaveable { mutableStateOf("") }
+    var accepted by rememberSaveable { mutableStateOf(false) }
+    var reference by rememberSaveable { mutableStateOf("") }
     val amount = if (!firstPayment) balance else if (payInFull) reservation.totalPrice else downpayment
-    val methodLabel = "${method.label} · ${mobile.take(4)}•••${mobile.takeLast(4)}"
-    val paymentCount by rememberUpdatedState(payments.size)
+    val cleanRef = reference.filter { !it.isWhitespace() }
 
-    // Simulated wallet hand-off, then submit. If no new payment appears (it was refused), go back to review.
-    LaunchedEffect(step) {
-        if (step == PayStep.PROCESSING) {
-            val before = paymentCount
-            delay(1600)
-            onPay(amount, methodLabel)
-            delay(300)
-            step = if (paymentCount > before) PayStep.DONE else PayStep.REVIEW
-        }
-    }
+    // A submitted payment shows up in the list: move on to the status screen. A refusal leaves us here with a snackbar.
+    val submittedCount = payments.count { it.status == PaymentStatus.PENDING }
+    var seenPending by rememberSaveable { mutableStateOf(submittedCount) }
+    if (submittedCount > seenPending) step = PayStep.DONE
+    seenPending = submittedCount
+    // Rejected while we were showing "submitted": back to the start so the student can try again.
+    if (step == PayStep.DONE && pending == null && balance > 0.0 && paid <= 0.0) step = PayStep.AMOUNT
 
     val back: () -> Unit = {
         when (step) {
-            PayStep.METHOD -> step = PayStep.AMOUNT
-            PayStep.REVIEW -> step = PayStep.METHOD
-            PayStep.PROCESSING -> Unit
+            PayStep.TERMS -> step = PayStep.AMOUNT
+            PayStep.SEND -> step = PayStep.TERMS
             else -> onBack()
         }
     }
+    // The phone's Back button steps back through Amount / Terms / Pay like the on-screen arrow.
+    androidx.activity.compose.BackHandler(onBack = back)
     HubScaffold(
-        title = if (step == PayStep.DONE) "Receipt" else "Payment",
+        title = if (step == PayStep.DONE) "Payment status" else "Payment",
         snackbarHostState = snackbar,
         onBack = back
     ) { padding ->
@@ -125,10 +138,20 @@ fun PaymentScreen(
                 .padding(ScreenPadding),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (step != PayStep.DONE && step != PayStep.PROCESSING) StepIndicator(step)
+            if (step != PayStep.DONE) StepIndicator(step)
             when (step) {
                 PayStep.AMOUNT -> {
                     BookingSummary(reservation, placeName)
+                    lastRejected?.let { rejected ->
+                        Notice(
+                            "Your last payment was rejected",
+                            "${peso(rejected.amount)} · ref ${rejected.transactionRef}. ${rejected.reviewNote.replaceFirstChar { it.uppercase() }}. You can try again.",
+                            Tone.Danger
+                        )
+                    }
+                    if (!platform.configured) {
+                        Notice("Online payment isn't available yet", "StudyHub hasn't set up its GCash account. You can pay at the shop counter instead.", Tone.Warning)
+                    }
                     if (firstPayment) {
                         SectionCard("How much do you want to pay now?") {
                             AmountOption(
@@ -155,61 +178,70 @@ fun PaymentScreen(
                             }
                         }
                     }
-                    PrimaryAction("Continue · ${peso(amount)}") { step = PayStep.METHOD }
+                    PrimaryAction("Continue · ${peso(amount)}", enabled = platform.configured) { step = PayStep.TERMS }
                 }
 
-                PayStep.METHOD -> {
-                    SectionCard("Payment method") {
-                        PaymentMethod.entries.forEach { m -> MethodRow(m, selected = method == m) { method = m } }
-                        HubDivider()
-                        HubField(
-                            mobile,
-                            { mobile = it.filter(Char::isDigit).take(11) },
-                            "${method.label} mobile number (09XXXXXXXXX)",
-                            keyboardType = KeyboardType.Phone,
-                            error = if (mobile.length == 11 && !mobile.startsWith("09")) "Use an 11-digit number starting with 09." else null
-                        )
-                    }
-                    PrimaryAction("Review payment", enabled = Regex("09\\d{9}").matches(mobile)) { step = PayStep.REVIEW }
-                }
-
-                PayStep.REVIEW -> {
-                    SectionCard("Review and confirm") {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    PaymentKind.label(
-                                        when {
-                                            !firstPayment -> PaymentKind.BALANCE
-                                            payInFull -> PaymentKind.FULL
-                                            else -> PaymentKind.DOWNPAYMENT
-                                        }
-                                    ),
-                                    color = MutedInk,
-                                    fontSize = 14.sp
-                                )
-                                Text(peso(amount), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Ink)
+                PayStep.TERMS -> {
+                    SectionCard("Payment terms") {
+                        PaymentTerms.points.forEachIndexed { i, point ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("${i + 1}.", fontSize = 14.sp, color = BlueMid, fontWeight = FontWeight.Bold)
+                                Text(point, fontSize = 14.sp, color = Ink, lineHeight = 20.sp)
                             }
                         }
-                        InfoRow("Pay with", methodLabel)
-                        InfoRow("Place", placeName)
-                        InfoRow("When", "${BookingDates.display(reservation.date)}\n${reservation.timeSlot}")
-                        val after = (balance - amount).coerceAtLeast(0.0)
-                        InfoRow("Balance after", if (after > 0) "${peso(after)} (pay later)" else "₱0 · fully paid")
                     }
-                    Text(
-                        "Free cancellation up to ${CancellationPolicy.FULL_REFUND_HOURS} hours before your start time. " +
-                            "Cancel later and you get ${(CancellationPolicy.LATE_REFUND_SHARE * 100).toInt()}% of what you paid back.",
-                        fontSize = 13.sp,
-                        color = MutedInk
-                    )
-                    Text("Demo app: no real money is charged.", fontSize = 12.sp, color = MutedInk)
-                    PrimaryAction("Confirm & pay ${peso(amount)}") { step = PayStep.PROCESSING }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { accepted = !accepted }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = accepted, onCheckedChange = { accepted = it }, colors = CheckboxDefaults.colors(checkedColor = BlueMid))
+                        Text("I have read and agree to these payment terms.", fontSize = 14.sp, color = Ink, modifier = Modifier.weight(1f))
+                    }
+                    PrimaryAction("Agree & continue", enabled = accepted) { step = PayStep.SEND }
                 }
 
-                PayStep.PROCESSING -> Processing(method)
+                PayStep.SEND -> {
+                    val clipboard = LocalClipboardManager.current
+                    SectionCard("1. Send ${peso(amount)} to StudyHub on GCash") {
+                        Text(PaymentKind.label(
+                            when {
+                                !firstPayment -> PaymentKind.BALANCE
+                                payInFull -> PaymentKind.FULL
+                                else -> PaymentKind.DOWNPAYMENT
+                            }
+                        ), color = MutedInk, fontSize = 14.sp)
+                        Text(peso(amount), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Ink)
+                        HubDivider()
+                        InfoRow("GCash number", platform.gcashNumber)
+                        InfoRow("Account name", platform.gcashName)
+                        SecondaryAction("Copy number") { clipboard.setText(AnnotatedString(platform.gcashNumber)) }
+                        platform.gcashQr?.let { qr ->
+                            Text("Or scan the QR in GCash", fontSize = 13.sp, color = MutedInk, modifier = Modifier.padding(top = 4.dp))
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                LocalPhoto(qr, "StudyHub GCash QR code", Modifier.size(240.dp).clip(RoundedCornerShape(16.dp)), ContentScale.Fit)
+                            }
+                        }
+                        Text("Send exactly ${peso(amount)}. Add your name in the GCash message if you can.", fontSize = 12.sp, color = MutedInk)
+                    }
+                    SectionCard("2. Enter the reference number") {
+                        HubField(
+                            reference,
+                            { reference = it.filter { c -> c.isLetterOrDigit() }.take(20) },
+                            "GCash reference no. (from your receipt)"
+                        )
+                        Text("It's the 13-digit number under \"Ref No.\" on your GCash receipt.", fontSize = 12.sp, color = MutedInk)
+                    }
+                    Text("StudyHub will check the payment and confirm it. You'll get a notification.", fontSize = 13.sp, color = MutedInk)
+                    PrimaryAction("I've paid ${peso(amount)} · Submit", enabled = cleanRef.length >= 8) {
+                        onPay(amount, PaymentMethod.GCASH.label, cleanRef)
+                    }
+                }
 
-                PayStep.DONE -> Done(reservation, placeName, payments, balance, onViewBooking)
+                PayStep.DONE -> Done(reservation, placeName, payments, pending, balance, onViewBooking)
             }
         }
     }
@@ -217,7 +249,7 @@ fun PaymentScreen(
 
 @Composable
 private fun StepIndicator(step: PayStep) {
-    val labels = listOf("Amount", "Method", "Review")
+    val labels = listOf("Amount", "Terms", "Pay")
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         labels.forEachIndexed { i, label ->
             val active = step.ordinal >= i
@@ -256,6 +288,21 @@ private fun BookingSummary(reservation: Reservation, placeName: String) {
 }
 
 @Composable
+private fun Notice(title: String, text: String, tone: Tone) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(tone.tint)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(title, fontWeight = FontWeight.Bold, color = tone.ink, fontSize = 14.sp)
+        Text(text, color = tone.ink, fontSize = 13.sp, lineHeight = 18.sp)
+    }
+}
+
+@Composable
 private fun AmountOption(title: String, amount: Double, detail: String, selected: Boolean, onSelect: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)
     Row(
@@ -276,61 +323,42 @@ private fun AmountOption(title: String, amount: Double, detail: String, selected
     }
 }
 
-/** Radio-button row like the mockup: name, short hint, tinted when selected. */
+/** Where the booking's money stands: waiting for StudyHub to confirm, or confirmed with a receipt. */
 @Composable
-private fun MethodRow(method: PaymentMethod, selected: Boolean, onSelect: () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .then(if (selected) Modifier.background(BrandTint).border(1.dp, BlueMid, shape) else Modifier.border(1.dp, Hairline, shape))
-            .clickable(onClick = onSelect)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        RadioButton(selected = selected, onClick = onSelect, colors = RadioButtonDefaults.colors(selectedColor = BlueMid))
-        Column {
-            Text(method.label, fontWeight = FontWeight.SemiBold, color = Ink)
-            Text(method.hint, fontSize = 12.sp, color = MutedInk)
-        }
-    }
-}
-
-@Composable
-private fun Processing(method: PaymentMethod) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 80.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        CircularProgressIndicator(color = BlueMid, strokeWidth = 4.dp, modifier = Modifier.size(56.dp))
-        Text("Processing your ${method.label} payment…", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ink, textAlign = TextAlign.Center)
-        Text("Please don't close the app.", fontSize = 14.sp, color = MutedInk)
-    }
-}
-
-@Composable
-private fun Done(reservation: Reservation, placeName: String, payments: List<Payment>, balance: Double, onViewBooking: () -> Unit) {
-    val latest = payments.lastOrNull()
+private fun Done(
+    reservation: Reservation,
+    placeName: String,
+    payments: List<Payment>,
+    pending: Payment?,
+    balance: Double,
+    onViewBooking: () -> Unit
+) {
+    val waiting = pending != null
+    val latest = pending ?: payments.lastOrNull { it.status != PaymentStatus.REJECTED }
     Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(84.dp).clip(CircleShape).background(SuccessTint), contentAlignment = Alignment.Center) {
-            Box(Modifier.size(60.dp).clip(CircleShape).background(SuccessInk), contentAlignment = Alignment.Center) {
-                androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
+        val ink = if (waiting) WarningInk else SuccessInk
+        Box(Modifier.size(84.dp).clip(CircleShape).background(if (waiting) WarningTint else SuccessTint), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(60.dp).clip(CircleShape).background(ink), contentAlignment = Alignment.Center) {
+                Icon(if (waiting) Icons.Rounded.HourglassTop else Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
             }
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            if (balance > 0) "Downpayment received!" else "Booking fully paid!",
+            when {
+                waiting -> "Payment submitted"
+                balance > 0 -> "Downpayment confirmed!"
+                else -> "Payment confirmed!"
+            },
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
             color = Ink
         )
         Text(
-            if (balance > 0) "Your table is secured. ${peso(balance)} is left to pay in the app or at the counter."
-            else "You're all set. See you at $placeName!",
+            when {
+                waiting -> "StudyHub is checking your ${peso(pending!!.amount)} GCash payment. Your booking shows as paid once it's confirmed, and you'll get a notification."
+                balance > 0 -> "Your table is secured. ${peso(balance)} is left to pay in the app or at the counter."
+                else -> "You're all set. See you at $placeName!"
+            },
             fontSize = 14.sp,
             color = MutedInk,
             textAlign = TextAlign.Center,
@@ -342,8 +370,8 @@ private fun Done(reservation: Reservation, placeName: String, payments: List<Pay
         InfoRow("Place", placeName)
         InfoRow("When", "${BookingDates.display(reservation.date)}\n${reservation.timeSlot}")
         InfoRow("Total", peso(reservation.totalPrice))
-        InfoRow("Paid so far", peso(payments.paidFor(reservation.id)))
-        InfoRow("Balance", if (balance > 0) peso(balance) else "₱0")
+        InfoRow("Paid so far", money(payments.paidFor(reservation.id)))
+        InfoRow("Balance", money(balance))
     }
     PrimaryAction("View my booking", onClick = onViewBooking)
     if (payments.size > 1) {

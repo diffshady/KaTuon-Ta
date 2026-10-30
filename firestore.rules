@@ -32,6 +32,177 @@ service cloud.firestore {
       allow create, update: if isSuperAdmin();
     }
 
+    function myProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isShopOf(placeId) {
+      return signedIn() && myProfile().role == 'SHOP_ADMIN' && myProfile().studyPlaceId == placeId;
+    }
+
+    // Shop listings. Students see approved ones; an owner sees their own; the Super Admin sees all.
+    match /places/{placeId} {
+      allow read: if signedIn() && (
+        resource.data.status == 'APPROVED'
+        || isSuperAdmin()
+        || (myProfile().role == 'SHOP_ADMIN' && resource.data.id == myProfile().studyPlaceId));
+
+      // An owner registers their own place, always as PENDING.
+      allow create: if isShopOf(placeId)
+        && request.resource.data.id == placeId
+        && request.resource.data.status == 'PENDING';
+
+      // Owners edit their place but can't change its status (except resubmitting a rejected application).
+      allow update: if isSuperAdmin()
+        || (isShopOf(placeId)
+            && request.resource.data.id == placeId
+            && (request.resource.data.status == resource.data.status
+                || (resource.data.status == 'REJECTED' && request.resource.data.status == 'PENDING')));
+    }
+
+    // Permit details of an application: only the owner and the Super Admin.
+    match /applications/{placeId} {
+      allow read: if signedIn() && (
+        isSuperAdmin()
+        || (myProfile().role == 'SHOP_ADMIN' && resource.data.id == myProfile().studyPlaceId));
+      allow create, update: if isSuperAdmin() || isShopOf(placeId);
+    }
+
+    // Menus and promotions: everyone signed in can read; the shop (or Super Admin) changes its own.
+    match /menu/{itemId} {
+      allow read: if signedIn();
+      allow create, update: if isSuperAdmin() || isShopOf(request.resource.data.studyPlaceId);
+      allow delete: if isSuperAdmin() || isShopOf(resource.data.studyPlaceId);
+    }
+
+    match /promotions/{promoId} {
+      allow read: if signedIn();
+      allow create, update: if isSuperAdmin() || isShopOf(request.resource.data.studyPlaceId);
+      allow delete: if isSuperAdmin() || isShopOf(resource.data.studyPlaceId);
+    }
+
+    // Bookings: the student who made it, the shop it is for, and the Super Admin.
+    match /reservations/{reservationId} {
+      allow read: if signedIn() && (
+        resource.data.studentId == request.auth.uid
+        || isSuperAdmin()
+        || (myProfile().role == 'SHOP_ADMIN' && resource.data.studyPlaceId == myProfile().studyPlaceId));
+
+      // A student books for themselves (always PENDING); a shop records its own walk-ins.
+      allow create: if isSuperAdmin()
+        || isShopOf(request.resource.data.studyPlaceId)
+        || (signedIn()
+            && request.resource.data.studentId == request.auth.uid
+            && request.resource.data.status == 'PENDING');
+
+      // The shop manages its bookings. A student may only cancel theirs (or hide it); the price can't change.
+      allow update: if isSuperAdmin()
+        || (isShopOf(resource.data.studyPlaceId)
+            && request.resource.data.studyPlaceId == resource.data.studyPlaceId)
+        || (signedIn()
+            && resource.data.studentId == request.auth.uid
+            && request.resource.data.studentId == request.auth.uid
+            && request.resource.data.studyPlaceId == resource.data.studyPlaceId
+            && request.resource.data.totalPrice == resource.data.totalPrice
+            && (request.resource.data.status == resource.data.status
+                || request.resource.data.status == 'CANCELLED'));
+    }
+
+    // What everyone may see of a booking: which table is taken when (no names, notes or bills).
+    match /slots/{slotId} {
+      allow read: if signedIn();
+      allow create: if isSuperAdmin()
+        || isShopOf(request.resource.data.studyPlaceId)
+        || (signedIn() && request.resource.data.studentId == request.auth.uid);
+      allow update: if isSuperAdmin()
+        || isShopOf(resource.data.studyPlaceId)
+        || (signedIn()
+            && resource.data.studentId == request.auth.uid
+            && request.resource.data.studentId == request.auth.uid);
+    }
+
+    // Reviews are public. A student writes their own; the shop adds a reply.
+    match /reviews/{reviewId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.studentId == request.auth.uid;
+      allow update: if isSuperAdmin()
+        || isShopOf(resource.data.studyPlaceId)
+        || (signedIn()
+            && resource.data.studentId == request.auth.uid
+            && request.resource.data.studentId == request.auth.uid);
+
+      // Only the student who wrote it, or the Super Admin, can delete a review (not the shop).
+      allow delete: if isSuperAdmin()
+        || (signedIn() && resource.data.studentId == request.auth.uid);
+    }
+
+    // A student or shop may only wind a payment down: drop a pending one, or record a refund. Never confirm it.
+    function onlyWindsDown() {
+      return request.resource.data.amount == resource.data.amount
+        && request.resource.data.studentId == resource.data.studentId
+        && request.resource.data.studyPlaceId == resource.data.studyPlaceId
+        && request.resource.data.viaPlatform == resource.data.viaPlatform
+        && ((resource.data.status == 'PENDING' && request.resource.data.status == 'REJECTED')
+            || (resource.data.status in ['SUCCESS', 'PARTIALLY_REFUNDED']
+                && request.resource.data.status in ['REFUNDED', 'PARTIALLY_REFUNDED']
+                && request.resource.data.refundAmount <= request.resource.data.amount));
+    }
+
+    // Payments: the student who paid, the shop it is for, and the Super Admin.
+    match /payments/{paymentId} {
+      allow read: if signedIn() && (
+        resource.data.studentId == request.auth.uid
+        || isSuperAdmin()
+        || (myProfile().role == 'SHOP_ADMIN' && resource.data.studyPlaceId == myProfile().studyPlaceId));
+
+      // A student reports a GCash payment as PENDING; a shop records money taken at its own counter.
+      allow create: if isSuperAdmin()
+        || (signedIn()
+            && request.resource.data.studentId == request.auth.uid
+            && request.resource.data.status == 'PENDING'
+            && request.resource.data.viaPlatform == true)
+        || (isShopOf(request.resource.data.studyPlaceId)
+            && request.resource.data.viaPlatform == false
+            && request.resource.data.status == 'SUCCESS');
+
+      // Only the Super Admin confirms or rejects a payment.
+      allow update: if isSuperAdmin()
+        || (signedIn() && resource.data.studentId == request.auth.uid && onlyWindsDown())
+        || (isShopOf(resource.data.studyPlaceId) && onlyWindsDown());
+    }
+
+    // Money StudyHub sent to a shop.
+    match /payouts/{payoutId} {
+      allow read: if signedIn() && (
+        isSuperAdmin()
+        || (myProfile().role == 'SHOP_ADMIN' && resource.data.studyPlaceId == myProfile().studyPlaceId));
+      allow create, update: if isSuperAdmin();
+    }
+
+    // In-app alerts: each person reads only what is addressed to them (a person, a shop, or the Super Admin).
+    match /notifications/{notificationId} {
+      allow read: if signedIn() && (
+        resource.data.toUserId == request.auth.uid
+        || (resource.data.toSuperAdmins == true && isSuperAdmin())
+        || (myProfile().role == 'SHOP_ADMIN' && resource.data.toPlaceId == myProfile().studyPlaceId));
+      allow create: if signedIn();
+      allow update: if signedIn() && (
+        resource.data.toUserId == request.auth.uid
+        || (resource.data.toSuperAdmins == true && isSuperAdmin())
+        || (myProfile().role == 'SHOP_ADMIN' && resource.data.toPlaceId == myProfile().studyPlaceId));
+    }
+
+    // The StudyHub GCash account and commission.
+    match /platform/{doc} {
+      allow read: if signedIn();
+      allow write: if isSuperAdmin();
+    }
+
+    // Small compressed pictures (logos, covers, permits, menu photos, the GCash QR).
+    match /photos/{photoId} {
+      allow read, write: if signedIn();
+    }
+
     // Emailed-code records: only the owner.
     match /otps/{uid} {
       allow read, write: if signedIn() && request.auth.uid == uid;
